@@ -1,0 +1,186 @@
+//! What every device shares: an operating mode with minimum times, electric,
+//! reactive and gas power, and the ZIP voltage model.
+//!
+//! Translated from `Equipment` of OCHRE 0.9.2 (`ochre/Equipment/Equipment.py`,
+//! BSD-3-Clause, `licenses/OCHRE-LICENSE`). Heat gains to a zone are not here
+//! yet: they arrive with the envelope they feed.
+
+use serde::{Deserialize, Serialize};
+
+use crate::zip::{run_zip, ZipAssignment, ZipData};
+
+/// The end use a device counts toward, named as OCHRE names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum EndUse {
+    Lighting,
+    Other,
+}
+
+impl EndUse {
+    /// OCHRE's name, the key a control signal uses to address the end use.
+    pub fn name(self) -> &'static str {
+        match self {
+            EndUse::Lighting => "Lighting",
+            EndUse::Other => "Other",
+        }
+    }
+}
+
+/// An external control signal for one device or one end use. Every field is
+/// optional; a signal with none set is no signal, and the device runs its own
+/// control, as an empty dictionary does in OCHRE.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Control {
+    /// OCHRE's "Load Fraction": multiplies the scheduled electric and gas power.
+    #[serde(default)]
+    pub load_fraction: Option<f64>,
+    /// OCHRE's "P Setpoint": replaces the scheduled electric power, in kW.
+    #[serde(default)]
+    pub p_setpoint_kw: Option<f64>,
+    /// OCHRE's "Gas Setpoint": replaces the scheduled gas power, in therms/hour.
+    #[serde(default)]
+    pub gas_setpoint_therms_per_hour: Option<f64>,
+}
+
+impl Control {
+    pub fn is_empty(&self) -> bool {
+        self.load_fraction.is_none()
+            && self.p_setpoint_kw.is_none()
+            && self.gas_setpoint_therms_per_hour.is_none()
+    }
+}
+
+/// One device at the end of a time step.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct EquipmentResult {
+    pub name: String,
+    pub end_use: EndUse,
+    /// OCHRE's "Electric Power (kW)".
+    pub electric_kw: f64,
+    /// OCHRE's "Reactive Power (kVAR)".
+    pub reactive_kvar: f64,
+    /// OCHRE's "Gas Power (therms/hour)".
+    pub gas_therms_per_hour: f64,
+    /// OCHRE's "Mode".
+    pub mode: &'static str,
+}
+
+/// The modes of a device that is either on or off, in OCHRE's order.
+pub(crate) const ON_OFF: &[&str] = &["On", "Off"];
+pub(crate) const ON: usize = 0;
+pub(crate) const OFF: usize = 1;
+
+/// The state `Equipment` keeps for every device.
+#[derive(Clone, Debug)]
+pub(crate) struct Core {
+    pub name: String,
+    pub end_use: EndUse,
+    step_s: u64,
+    modes: &'static [&'static str],
+    off: usize,
+    pub mode: usize,
+    pub time_in_mode_s: u64,
+    /// OCHRE's "<end use> Minimum On Time", for every mode but "Off".
+    min_on_s: u64,
+    /// OCHRE's "<end use> Minimum Off Time".
+    min_off_s: u64,
+    pub mode_cycles: Vec<u32>,
+    pub electric_kw: f64,
+    pub reactive_kvar: f64,
+    pub gas_therms_per_hour: f64,
+    zip: Option<ZipData>,
+    zip_assignment: ZipAssignment,
+}
+
+impl Core {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        name: String,
+        end_use: EndUse,
+        step_s: u64,
+        modes: &'static [&'static str],
+        min_on_s: u64,
+        min_off_s: u64,
+        zip: Option<ZipData>,
+        zip_assignment: ZipAssignment,
+    ) -> Self {
+        let off = modes
+            .iter()
+            .position(|m| *m == "Off")
+            .expect("every device has an Off mode");
+        Self {
+            name,
+            end_use,
+            step_s,
+            modes,
+            off,
+            mode: off,
+            time_in_mode_s: 0,
+            min_on_s,
+            min_off_s,
+            mode_cycles: vec![0; modes.len()],
+            electric_kw: 0.0,
+            reactive_kvar: 0.0,
+            gas_therms_per_hour: 0.0,
+            zip,
+            zip_assignment,
+        }
+    }
+
+    pub fn mode_name(&self) -> &'static str {
+        self.modes[self.mode]
+    }
+
+    /// The mode decision of `Equipment.update_model`: hold the mode until its
+    /// minimum time has passed, switch off at zero voltage, then count the
+    /// time in the mode. `requested` is `None` when the controller leaves the
+    /// mode as it is.
+    pub fn set_mode(&mut self, requested: Option<usize>, voltage: f64) {
+        let mut mode = requested;
+        let min_time = if self.mode == self.off {
+            self.min_off_s
+        } else {
+            self.min_on_s
+        };
+        if mode.is_some() && self.time_in_mode_s < min_time {
+            mode = Some(self.mode);
+        }
+        if voltage == 0.0 {
+            mode = Some(self.off);
+        }
+        match mode {
+            Some(next) if next != self.mode => {
+                self.mode = next;
+                self.time_in_mode_s = self.step_s;
+                self.mode_cycles[next] += 1;
+            }
+            _ => self.time_in_mode_s += self.step_s,
+        }
+    }
+
+    /// `Equipment.run_zip`, the last step of `Equipment.update_model`.
+    pub fn run_zip(&mut self, voltage: f64) {
+        (self.electric_kw, self.reactive_kvar) = run_zip(
+            self.zip.as_ref(),
+            self.zip_assignment,
+            voltage,
+            self.electric_kw,
+            self.reactive_kvar,
+        );
+    }
+
+    pub fn result(&self) -> EquipmentResult {
+        EquipmentResult {
+            name: self.name.clone(),
+            end_use: self.end_use,
+            electric_kw: self.electric_kw,
+            reactive_kvar: self.reactive_kvar,
+            gas_therms_per_hour: self.gas_therms_per_hour,
+            mode: self.mode_name(),
+        }
+    }
+}

@@ -5,6 +5,7 @@
 members = [
   "crates/tellegen",
   "crates/tellegen-synth",
+  "crates/tellegen-dwelling",
   "crates/tellegen-wasm",
   "crates/tellegen-acopf-wasi",
   "crates/tellegen-server",

@@ -1,0 +1,106 @@
+//! Shared reading of the OCHRE reference files under `tests/data/ochre`.
+
+#![allow(dead_code)]
+
+use serde_json::Value;
+use tellegen_dwelling::{Control, ZipChoice, ZipModel};
+
+/// Agreement required between this crate and OCHRE, relative to the larger of
+/// 1 and the reference value. The two differ only where NumPy and Rust round
+/// `tan(acos(pf))` and a three-term dot product differently.
+pub const TOLERANCE: f64 = 1e-13;
+
+/// Largest deviation seen by one test, printed when it ends.
+#[derive(Default)]
+pub struct Deviation {
+    max: f64,
+    count: usize,
+}
+
+impl Deviation {
+    pub fn check(&mut self, actual: f64, expected: f64, what: &str, step: usize) {
+        let scale = expected.abs().max(1.0);
+        let deviation = (actual - expected).abs() / scale;
+        assert!(
+            deviation <= TOLERANCE,
+            "{what} at step {step}: {actual} here, {expected} in OCHRE"
+        );
+        self.max = self.max.max(deviation);
+        self.count += 1;
+    }
+
+    pub fn report(&self, case: &str) {
+        println!(
+            "{case}: {} values compared, largest relative deviation {:e}",
+            self.count, self.max
+        );
+    }
+}
+
+pub fn parse(text: &str) -> Value {
+    let value: Value = serde_json::from_str(text).expect("reference file is JSON");
+    assert_eq!(
+        value["meta"]["ochre"],
+        tellegen_dwelling::OCHRE_VERSION,
+        "the reference was written by another OCHRE release"
+    );
+    value
+}
+
+pub fn numbers(value: &Value) -> Vec<f64> {
+    value
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|v| v.as_f64().expect("a number"))
+        .collect()
+}
+
+pub fn strings(value: &Value) -> Vec<&str> {
+    value
+        .as_array()
+        .expect("an array")
+        .iter()
+        .map(|v| v.as_str().expect("a string"))
+        .collect()
+}
+
+/// OCHRE's `Zp, Ip, Pp, Zq, Iq, Pq, pf` keywords.
+pub fn zip_model(value: &Value) -> ZipModel {
+    let field = |key: &str| value[key].as_f64().expect("a ZIP value");
+    ZipModel {
+        zp: field("Zp"),
+        ip: field("Ip"),
+        pp: field("Pp"),
+        zq: field("Zq"),
+        iq: field("Iq"),
+        pq: field("Pq"),
+        pf: field("pf"),
+    }
+}
+
+/// The ZIP keywords a reference run passed, or none.
+pub fn zip_choice(value: &Value) -> ZipChoice {
+    if value.is_null() {
+        ZipChoice::None
+    } else {
+        ZipChoice::Custom(zip_model(value))
+    }
+}
+
+/// One of OCHRE's control dictionaries; `null` and `{}` are both no signal.
+pub fn control(value: &Value) -> Option<Control> {
+    let map = value.as_object()?;
+    let field = |key: &str| map.get(key).map(|v| v.as_f64().expect("a control value"));
+    for key in map.keys() {
+        assert!(
+            ["Load Fraction", "P Setpoint", "Gas Setpoint"].contains(&key.as_str()),
+            "unknown control key {key}"
+        );
+    }
+    Some(Control {
+        load_fraction: field("Load Fraction"),
+        p_setpoint_kw: field("P Setpoint"),
+        gas_setpoint_therms_per_hour: field("Gas Setpoint"),
+    })
+}

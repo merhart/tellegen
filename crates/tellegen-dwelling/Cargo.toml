@@ -1,0 +1,24 @@
+[package]
+name = "tellegen-dwelling"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Residential dwelling load models translated from NREL OCHRE, stepped in time and compared with OCHRE at every step."
+readme = "README.md"
+keywords = ["power-systems", "residential", "load-model", "demand-flexibility", "ochre"]
+categories = ["science", "simulation"]
+
+[dependencies]
+serde.workspace = true
+# Parses the dwelling description and the schedule table a host passes as text.
+serde_json.workspace = true
+schemars = { workspace = true, optional = true }
+
+[features]
+default = []
+# JSON Schema derives for the dwelling description.
+schema = ["dep:schemars"]
+
+[lints]
+workspace = true

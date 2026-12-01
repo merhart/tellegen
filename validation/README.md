@@ -9,7 +9,10 @@ and data-staging tools; the mdBook is under `docs/`.
 | `dc-variants/` | The five DC branch conventions compared with PowerModels (Julia) and replayed through AC. Run with `dc-variants/run.sh`. |
 | `mc-opf/` | Multiconductor OPF compared with BMOPFTools (Julia). `mc_opf_oracle.jl` writes the reference files under `crates/tellegen/tests/data/mc_opf`. |
 | `mc-pf/` | Multiconductor power flow: the test cases, the comparison with OpenDSS and the notes from the reader audit. |
+| `dwelling/` | Dwelling load models compared with OCHRE (Python): the pinned environment and `make_reference.py`, which writes the reference files under `crates/tellegen-dwelling/tests/data/ochre`. |
 | `evidence/` | Recorded study runs with the scripts that reproduce them: capacity planning, diagrams, load models, primitive admittances, Studies, synthetic grids and usage reports. |
 
 The Rust tests read reference outputs from `crates/tellegen/tests/data`, not
-from here, so the test suite needs neither Julia nor OpenDSS.
+from here, so the test suite needs neither Julia nor OpenDSS. The dwelling
+tests read theirs from `crates/tellegen-dwelling/tests/data/ochre` and need no
+Python.

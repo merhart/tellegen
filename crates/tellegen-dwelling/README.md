@@ -1,0 +1,46 @@
+# tellegen-dwelling
+
+Residential dwelling load models, stepped in time: the active and reactive
+power a household draws at its meter at each time step, given the voltage
+there and optional control signals.
+
+The models are translations of [OCHRE](https://github.com/NREL/OCHRE) 0.9.2
+(NREL, BSD-3-Clause, `licenses/OCHRE-LICENSE`) into Rust, so they run
+natively and in WebAssembly. OCHRE is not a dependency. It supplies the
+reference files under `tests/data/ochre`, and the tests compare every time step
+with them. `validation/dwelling` in the repository holds the pinned OCHRE
+environment and the script that writes those files.
+
+Translated so far:
+
+- the equipment base: modes, minimum on and off times, the ZIP voltage model
+  and OCHRE's ZIP table;
+- scheduled loads and lighting, with external control (load fraction, power
+  and gas setpoints);
+- the dwelling update: totals, end-use sums, control by end use or by device,
+  and the handling of a dead grid.
+
+Not translated yet: event-based loads, electric vehicles, water heaters,
+batteries, PV, the envelope and HVAC.
+
+```rust
+use tellegen_dwelling::{Dwelling, DwellingSpec, ScheduleTable, StepInputs};
+
+let spec = DwellingSpec::from_json(
+    r#"{
+        "time": { "step_s": 60, "steps": 3 },
+        "equipment": [{ "kind": "scheduled", "name": "MELs" }]
+    }"#,
+)
+.expect("a dwelling description");
+let mut schedule = ScheduleTable::new();
+schedule.insert("MELs (kW)", vec![0.2, 0.0, 0.5]);
+
+let mut dwelling = Dwelling::new(&spec, &schedule).expect("a dwelling");
+let step = dwelling.step(&StepInputs::default()).expect("a time step");
+println!("{} W, {} var", step.power_w(), step.reactive_var());
+```
+
+The library has no clock, no filesystem access and no randomness. The default
+options reproduce OCHRE 0.9.2, including two behaviors of its voltage model
+that the crate documentation describes; `ModelOptions` changes them.

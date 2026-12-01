@@ -29,6 +29,10 @@ data/
 !crates/tellegen/tests/data/
 !crates/tellegen/tests/data/mc_pf/
 !crates/tellegen/tests/data/mc_pf/**
+# The frozen OCHRE reference runs are checked-in test data.
+!crates/tellegen-dwelling/tests/data/
+!crates/tellegen-dwelling/tests/data/ochre/
+!crates/tellegen-dwelling/tests/data/ochre/**
 # The small handwritten node-breaker fixture is checked-in test data.
 !tests/data/
 !tests/data/node-breaker/

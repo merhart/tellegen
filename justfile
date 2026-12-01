@@ -24,7 +24,7 @@ fmt-check:
 
 # CI gate: clippy with warnings denied on the shipping crates.
 clippy:
-    cargo clippy -p tellegen -p tellegen-synth -p tellegen-wasm -p tellegen-server -p tellegen-cli --all-targets -- -D warnings
+    cargo clippy -p tellegen -p tellegen-synth -p tellegen-dwelling -p tellegen-wasm -p tellegen-server -p tellegen-cli --all-targets -- -D warnings
     cargo clippy -p tellegen-wasm --all-targets --features conic,synth,rms,rms-experimental,powerio-collections -- -D warnings
     cargo clippy -p tellegen-py --no-deps --features extension-module -- -D warnings
 

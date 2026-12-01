@@ -137,6 +137,17 @@ Embedded fallback cases are from PGLib OPF and are used only when
 `TELLEGEN_ALLOW_FALLBACK=1` is set. PGLib OPF data is CC BY 4.0; the PGLib
 software is MIT licensed.
 
+## Dwelling Load Models and Reference Data
+
+The dwelling load models (`crates/tellegen-dwelling`) translate the equipment
+base, the scheduled loads, the dwelling update and the ZIP parameter table of
+[OCHRE](https://github.com/NREL/OCHRE) 0.9.2 into Rust. OCHRE is BSD 3-Clause
+licensed, Copyright (c) 2020 Alliance for Sustainable Energy, LLC
+(`crates/tellegen-dwelling/licenses/OCHRE-LICENSE`, shipped with the crate).
+The ZIP table cites its sources per row in OCHRE's `ZIP Parameters.csv`. The
+files under `crates/tellegen-dwelling/tests/data/ochre` hold output of OCHRE
+runs; they are test data and are not compiled into any tellegen artifact.
+
 ## RMS Dynamic Models and Validation Data
 
 The RMS dynamic simulation (`crates/tellegen/src/rms`) translates the device

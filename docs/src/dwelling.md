@@ -1,0 +1,113 @@
+# Dwelling load models
+
+`tellegen-dwelling` computes the active and reactive power a household draws
+at its meter, one time step at a time. Each step takes the per-unit voltage at
+the meter and optional control signals, so a power flow can use a dwelling as
+a load that changes with time, and a home energy management strategy can steer
+it.
+
+The crate stands alone: it depends on neither the engine nor PowerIO, and
+nothing in the browser packages or the demo uses it yet.
+
+## Where the models come from
+
+The models are translations of [OCHRE](https://github.com/NREL/OCHRE) 0.9.2,
+NREL's residential energy model, into Rust. OCHRE itself is Python and cannot
+run in the browser. It is not a dependency: it supplies reference results, and
+the crate's tests compare every time step with them.
+
+Translated so far:
+
+| OCHRE | Here |
+| --- | --- |
+| `Equipment`: modes, minimum on and off times, ZIP voltage model | the base every device shares |
+| `ZIP Parameters.csv` | `ZipModel::table()` |
+| `ScheduledLoad`, `LightingLoad` | `ScheduledLoad` |
+| `Dwelling.update`: totals, end-use sums, control signals, dead grid | `Dwelling::step` |
+
+Event-based loads, electric vehicles, water heaters, batteries, PV, the
+building envelope and HVAC are not translated yet.
+
+## Describe a dwelling
+
+A dwelling is a time grid and a list of devices. Devices update in the order
+given.
+
+```json
+{
+  "time": { "step_s": 60, "steps": 1440 },
+  "equipment": [
+    { "kind": "scheduled", "name": "MELs" },
+    { "kind": "scheduled", "name": "Indoor Lighting", "end_use": "lighting" },
+    { "kind": "scheduled", "name": "Refrigerator", "min_on_s": 300 }
+  ]
+}
+```
+
+A scheduled load reads its power from the schedule table, which travels beside
+the description. The columns carry OCHRE's names and units: `MELs (kW)` for
+electric power and `Gas Grill (therms/hour)` for gas. A device may have
+either or both. Every column holds one value per time step; bringing a
+schedule onto the time grid is the caller's work.
+
+`zip` chooses the device's ZIP data: `"table"` (the default) takes the row of
+OCHRE's ZIP table for the device's name, as an OCHRE dwelling does; `"none"`
+gives no reactive power; `{"custom": {...}}` states the seven values.
+
+## Step it
+
+`Dwelling::step` takes `StepInputs`:
+
+- `voltage_pu`: per-unit voltage at the meter, 1 when absent. Zero is a dead
+  grid: the dwelling switches its electric devices off, and gas-fired devices
+  keep running.
+- `control`: signals by device name or by end-use name (`Lighting`, `Other`).
+  A device takes the signal under its own name, else the one under its end
+  use. A scheduled load accepts `load_fraction`, `p_setpoint_kw` and
+  `gas_setpoint_therms_per_hour`.
+
+The result holds the dwelling's electric, reactive and gas power, every
+device's power and mode, and any warnings. Values keep OCHRE's units (kW,
+kvar, therms/hour) so they can be laid beside OCHRE's output; `power_w()` and
+`reactive_var()` give the meter power in the watts and var of a PowerIO
+distribution load.
+
+## Two behaviors of OCHRE the default reproduces
+
+The default options reproduce OCHRE 0.9.2. Two of its behaviors matter for any
+study of voltage dependence.
+
+**The voltage does not reach the devices.** OCHRE's dwelling reads the voltage
+and reacts to a dead grid, but passes it to no device, so power does not
+depend on voltage. `"voltage_input": "equipment"` passes it to every device's
+ZIP model.
+
+**The ZIP coefficients are used crosswise.** Where OCHRE's ZIP equations run,
+real power is scaled with the reactive coefficients and reactive power with
+the real ones. `"zip_assignment": "corrected"` uses each for its own power.
+
+```json
+{ "options": { "voltage_input": "equipment", "zip_assignment": "corrected" } }
+```
+
+A run with either option is no longer OCHRE's result.
+`ModelOptions::is_ochre` tells the two kinds of run apart.
+
+## How it is checked
+
+`validation/dwelling` holds a pinned OCHRE environment and
+`make_reference.py`, which runs OCHRE and freezes its inputs and its outputs
+at every time step under `crates/tellegen-dwelling/tests/data/ochre`. The Rust
+tests rebuild the same inputs and compare electric, reactive and gas power per
+device, per end use and in total, and compare modes, the time in each mode and
+the number of mode changes exactly. They need neither Python nor OCHRE.
+
+The tests require agreement within a relative 1e-13. The largest deviation
+observed is one rounding step of a 64-bit float.
+
+Three kinds of reference run exist, and each file names its own: OCHRE's
+public update call; a device run with the voltage written into its schedule,
+the only way to reach OCHRE's ZIP equations at a voltage other than 1; and
+OCHRE's `Dwelling` update methods on a dwelling built without an envelope,
+which a complete OCHRE dwelling replaces once the envelope is translated.
+`validation/dwelling/README.md` describes how to write the files again.

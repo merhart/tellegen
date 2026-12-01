@@ -195,7 +195,7 @@ stages the complete cases into `data/`; the server serves whatever is staged.
 
 ## Repository layout
 
-- `crates/`: Rust workspace — `tellegen` (engine), `tellegen-synth` (geographic synthetic grids), `tellegen-wasm` (WebAssembly), `tellegen-server` (HTTP), `tellegen-cli`, `benchmarks`
+- `crates/`: Rust workspace — `tellegen` (engine), `tellegen-synth` (geographic synthetic grids), `tellegen-dwelling` (residential load models translated from OCHRE), `tellegen-wasm` (WebAssembly), `tellegen-server` (HTTP), `tellegen-cli`, `benchmarks`
 - `packages/engine/`: `@tellegen/engine` browser package
 - `packages/svelte/`: `@tellegen/svelte` component package
 - `packages/webmcp/`: reusable WebMCP tools, validation, and registration
