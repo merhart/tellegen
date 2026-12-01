@@ -2372,6 +2372,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tellegen-hems"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tellegen-dwelling",
+]
+
+[[package]]
 name = "tellegen-py"
 version = "0.8.4"
 dependencies = [

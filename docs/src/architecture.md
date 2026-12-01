@@ -11,6 +11,7 @@ A Cargo workspace and a web app, side by side.
 
 - `crates/tellegen`: the engine. It parses a case through powerio and solves the requested supported formulation. The result carries the fields and sensitivities that formulation defines.
 - `crates/tellegen-dwelling`: residential dwelling load models translated from OCHRE and stepped in time. It depends on neither the engine nor PowerIO, and no adapter uses it yet.
+- `crates/tellegen-hems`: a test bench for home energy management strategies on a `tellegen-dwelling` dwelling: one decision per time step from a replaceable strategy, and the metrics to compare strategies by.
 - `crates/tellegen-wasm`: the `wasm-bindgen` adapter that exposes the engine to the browser, built with `wasm-pack`.
 - `crates/tellegen-server`: a native HTTP server that serves the bundled cases and the static app.
 - `crates/tellegen-cli`: a command line front end over the engine's JSON API.

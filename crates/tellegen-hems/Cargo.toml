@@ -1,0 +1,20 @@
+[package]
+name = "tellegen-hems"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A test bench for home energy management strategies: a dwelling, price and grid signals, one decision per time step, and the metrics to compare strategies by."
+readme = "README.md"
+keywords = ["power-systems", "energy-management", "demand-flexibility", "benchmark"]
+categories = ["science", "simulation"]
+
+[dependencies]
+# The dwelling the strategy controls: devices, their storage view and the
+# control signals they take.
+tellegen-dwelling = { path = "../tellegen-dwelling" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

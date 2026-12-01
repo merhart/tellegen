@@ -285,6 +285,16 @@ machines fill with hot water, as in North America, give the schedule columns
 heat the water themselves, as is usual in Europe, leave the columns out and
 put the heating into the appliance's electric power.
 
+## Testing a control strategy
+
+`tellegen-hems` is a test bench around a dwelling. A scenario adds prices and
+grid signals to the dwelling and its schedules; a strategy returns control
+signals for each time step from an observation of the step before; the bench
+computes cost, peaks, self-consumption, unmet hot water and vehicle charge and
+battery use, for the strategy and for the dwelling left to itself. A strategy
+is a Rust `Controller` or, from any other language, a function from the
+observation's JSON to the action's JSON. The crate's README has the fields.
+
 ## Two behaviors of OCHRE the default reproduces
 
 The default options reproduce OCHRE 0.9.2. Two of its behaviors matter for any

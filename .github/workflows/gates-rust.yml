@@ -56,8 +56,8 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy (shipping crates, warnings denied)
         run: |
-          cargo clippy -p tellegen -p tellegen-synth -p tellegen-dwelling -p tellegen-wasm \
-            -p tellegen-server -p tellegen-cli --all-targets -- -D warnings
+          cargo clippy -p tellegen -p tellegen-synth -p tellegen-dwelling -p tellegen-hems \
+            -p tellegen-wasm -p tellegen-server -p tellegen-cli --all-targets -- -D warnings
       # The wasm adapter's RMS layer is feature-gated: lint it with the
       # features build-wasm.mjs ships.
       - name: Clippy (wasm adapter as it ships)
