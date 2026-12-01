@@ -34,8 +34,9 @@
 //! vehicle that charges during parking events the caller gives, the PV
 //! system behind its inverter, with its power given, and the appliances
 //! that run in events read from their schedule. The building envelope
-//! ([`envelope`]) is translated and runs by itself, free-floating; HVAC is
-//! not, and until it is a dwelling does not hold an envelope.
+//! ([`envelope`]) and the heating and cooling equipment ([`hvac`]) are
+//! translated and run together, a device with its envelope; a [`Dwelling`]
+//! does not hold them yet.
 //!
 //! # For a controller
 //!
@@ -95,6 +96,7 @@ pub mod equipment;
 pub mod error;
 pub mod ev;
 pub mod event_load;
+pub mod hvac;
 pub mod model;
 pub mod pv;
 pub mod request;
@@ -109,6 +111,7 @@ pub use equipment::{Control, EndUse, EquipmentResult, EquivalentBattery, Inverte
 pub use error::DwellingError;
 pub use ev::ElectricVehicle;
 pub use event_load::EventLoad;
+pub use hvac::{BackupSpec, Hvac, HvacKind, HvacSpec, TwoSpeedControl};
 pub use pv::Pv;
 pub use request::{
     BatteryEfficiency, BatterySpec, ChargingLevel, DwellingSpec, ElectricResistanceWaterHeaterSpec,

@@ -191,9 +191,12 @@ pub struct Envelope {
     occupancy_sensible_gain: f64,
     occupancy_latent_gain: f64,
     /// Heating and cooling setpoints of the HVAC equipment, which decide
-    /// when windows open; none until HVAC is translated.
+    /// when windows open and what counts as unmet load.
     heating_setpoint: Option<f64>,
     cooling_setpoint: Option<f64>,
+    heating_deadband: f64,
+    cooling_deadband: f64,
+    unmet_hvac_load: f64,
     schedule: Columns,
     row: usize,
     next_row: usize,
@@ -476,6 +479,9 @@ impl Envelope {
             occupancy_latent_gain: occupancy.latent_gain_fraction * occupancy.gain_per_occupant_w,
             heating_setpoint: None,
             cooling_setpoint: None,
+            heating_deadband: 0.0,
+            cooling_deadband: 0.0,
+            unmet_hvac_load: 0.0,
             schedule: Columns {
                 ambient,
                 humidity_ratio,
@@ -543,6 +549,43 @@ impl Envelope {
     pub fn net_sensible_gains_w(&self) -> Vec<f64> {
         let inputs = self.inputs();
         self.zones.iter().map(|zone| inputs[zone.h_idx]).collect()
+    }
+
+    /// The setpoint and deadband of the heating equipment, which it gives
+    /// each step. With a cooling setpoint too, windows open above the mean
+    /// of the two.
+    pub fn set_heating_setpoint(&mut self, setpoint_c: f64, deadband_k: f64) {
+        self.heating_setpoint = Some(setpoint_c);
+        self.heating_deadband = deadband_k;
+    }
+
+    /// The setpoint and deadband of the cooling equipment.
+    pub fn set_cooling_setpoint(&mut self, setpoint_c: f64, deadband_k: f64) {
+        self.cooling_setpoint = Some(setpoint_c);
+        self.cooling_deadband = deadband_k;
+    }
+
+    /// OCHRE's "Unmet HVAC Load (C)": how far the living space is outside
+    /// the comfort band after the last step, negative when too cold.
+    pub fn unmet_hvac_load_c(&self) -> f64 {
+        self.unmet_hvac_load
+    }
+
+    /// The heat in W that brings the living space to `desired_indoor_c` at
+    /// the end of the step when it is spread over zones in the given
+    /// shares, beyond the inputs already set for the step: what OCHRE's
+    /// ideal HVAC equipment solves for. The value is for a share of 1.
+    pub fn solve_for_zone_heat(&self, shares: &[(ZoneName, f64)], desired_indoor_c: f64) -> f64 {
+        let (inputs, ratios): (Vec<usize>, Vec<f64>) = shares
+            .iter()
+            .filter_map(|(name, share)| self.zone(*name).map(|zone| (zone.h_idx, *share)))
+            .unzip();
+        self.rc.solve_for_inputs_as_output(
+            self.zones[self.indoor].t_idx,
+            &inputs,
+            desired_indoor_c,
+            &ratios,
+        )
     }
 
     /// Warnings raised since the last call, oldest first.
@@ -833,6 +876,12 @@ impl Envelope {
                 "Extreme indoor temperature ({t_liv}) C"
             )));
         }
+        if self.cooling_setpoint.is_some_and(|_| t_liv > 30.0)
+            || self.heating_setpoint.is_some_and(|_| t_liv < 10.0)
+        {
+            self.warnings
+                .push(format!("Extreme indoor temperature ({t_liv}) C"));
+        }
         let nodes = &next[..self.n_internal_nodes];
         let t_min = nodes.iter().copied().fold(f64::INFINITY, f64::min);
         let t_max = nodes.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -853,6 +902,14 @@ impl Envelope {
             if let Some(humidity) = &mut zone.humidity {
                 humidity.update(zone.temperature)?;
             }
+        }
+        // Negative when too cold, positive when too warm.
+        self.unmet_hvac_load = 0.0;
+        if let Some(setpoint) = self.cooling_setpoint {
+            self.unmet_hvac_load += (t_liv - (setpoint + self.cooling_deadband / 2.0)).max(0.0);
+        }
+        if let Some(setpoint) = self.heating_setpoint {
+            self.unmet_hvac_load -= ((setpoint - self.heating_deadband / 2.0) - t_liv).max(0.0);
         }
         Ok(())
     }

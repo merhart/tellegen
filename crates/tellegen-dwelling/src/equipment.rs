@@ -21,6 +21,10 @@ pub enum EndUse {
     Pv,
     Battery,
     Lighting,
+    /// OCHRE's "HVAC Heating".
+    HvacHeating,
+    /// OCHRE's "HVAC Cooling".
+    HvacCooling,
     Other,
 }
 
@@ -33,6 +37,8 @@ impl EndUse {
             EndUse::Pv => "PV",
             EndUse::Battery => "Battery",
             EndUse::Lighting => "Lighting",
+            EndUse::HvacHeating => "HVAC Heating",
+            EndUse::HvacCooling => "HVAC Cooling",
             EndUse::Other => "Other",
         }
     }
@@ -132,6 +138,27 @@ pub struct Control {
     /// OCHRE's "Priority" for a PV inverter; it stays as set.
     #[serde(default)]
     pub inverter_priority: Option<InverterPriority>,
+    /// OCHRE's "Capacity" in W: what a heating or cooling device delivers in
+    /// the step, under ideal capacity. It holds for one step.
+    #[serde(default)]
+    pub capacity_w: Option<f64>,
+    /// OCHRE's "Max Capacity Fraction": the share of its capacity a heating
+    /// or cooling device may use, under ideal capacity. It stays.
+    #[serde(default)]
+    pub max_capacity_fraction: Option<f64>,
+    /// OCHRE's "ER Capacity" in W: what the backup element of a heat pump
+    /// delivers in the step, under ideal capacity.
+    #[serde(default)]
+    pub er_capacity_w: Option<f64>,
+    /// OCHRE's "Max ER Capacity Fraction"; 0 keeps the backup element off.
+    /// It stays.
+    #[serde(default)]
+    pub max_er_capacity_fraction: Option<f64>,
+    /// OCHRE's "Disable Speed 1", "Disable Speed 2", ...: the speeds, from
+    /// 1, that an air conditioner or heat pump may not use. Any signal to
+    /// the device frees the speeds it does not name.
+    #[serde(default)]
+    pub disable_speeds: Option<Vec<usize>>,
 }
 
 impl Control {
@@ -155,6 +182,11 @@ impl Control {
             && self.q_setpoint_kvar.is_none()
             && self.power_factor.is_none()
             && self.inverter_priority.is_none()
+            && self.capacity_w.is_none()
+            && self.max_capacity_fraction.is_none()
+            && self.er_capacity_w.is_none()
+            && self.max_er_capacity_fraction.is_none()
+            && self.disable_speeds.is_none()
     }
 }
 

@@ -81,6 +81,11 @@ impl HumidityModel {
     }
 
     /// Air pressure in Pa; the envelope sets it from the weather.
+    /// Air pressure in Pa.
+    pub fn pressure_pa(&self) -> f64 {
+        self.pressure_pa
+    }
+
     pub fn set_pressure_pa(&mut self, pressure_pa: f64) {
         self.pressure_pa = pressure_pa;
     }

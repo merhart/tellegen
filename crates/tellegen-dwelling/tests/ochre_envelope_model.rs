@@ -5,13 +5,10 @@
 
 mod common;
 
-use common::{boundary_spec, numbers, parse, strings, Deviation};
+use common::{check_row, envelope_spec, parse, schedule_table, strings, Deviation};
 use serde_json::Value;
-use tellegen_dwelling::envelope::{
-    Envelope, EnvelopeSpec, ExternalRadiation, InfiltrationMethod, InternalRadiation, Location,
-    OccupancySpec, ZoneName, ZoneSpec,
-};
-use tellegen_dwelling::{ScheduleTable, TimeGrid};
+use tellegen_dwelling::envelope::{Envelope, ZoneName};
+use tellegen_dwelling::TimeGrid;
 
 /// Agreement required on temperatures and humidity, relative to the larger
 /// of 1 and the reference. The runs are hundreds of steps of a nonlinear
@@ -21,134 +18,11 @@ const TOLERANCE: f64 = 1e-10;
 /// per surface; they are compared relative to 1 kW.
 const HEAT_SCALE_W: f64 = 1000.0;
 
-fn zone_spec(name: &str, zone: &Value) -> ZoneSpec {
-    let number = |key: &str| zone.get(key).and_then(Value::as_f64);
-    let method =
-        zone.get("Infiltration Method")
-            .and_then(Value::as_str)
-            .map(|method| match method {
-                "ASHRAE" => InfiltrationMethod::Ashrae,
-                "ELA" => InfiltrationMethod::Ela,
-                "ACH" => InfiltrationMethod::Ach,
-                other => panic!("unknown infiltration method {other}"),
-            });
-    let coefficient = |key: &str| number(key).expect("an ASHRAE coefficient");
-    ZoneSpec {
-        name: match name {
-            "Indoor" => ZoneName::Indoor,
-            "Foundation" => ZoneName::Foundation,
-            "Garage" => ZoneName::Garage,
-            "Attic" => ZoneName::Attic,
-            other => panic!("unknown zone {other}"),
-        },
-        volume_m3: number("Volume (m^3)").expect("a volume"),
-        thermal_mass_multiplier: number("Thermal Mass Multiplier").unwrap_or(7.0),
-        infiltration_method: method,
-        ashrae: (method == Some(InfiltrationMethod::Ashrae))
-            .then(|| ["inf_n_i", "inf_sft", "inf_c", "inf_Cs", "inf_Cw"].map(coefficient)),
-        ela_cm2: number("ELA (cm^2)"),
-        ela_stack_coefficient: number("ELA stack coefficient (L/s/cm^4/K)"),
-        ela_wind_coefficient: number("ELA wind coefficient (L/s/cm^4/(m/s))"),
-        air_changes_per_hour: number("Air Changes (1/hour)"),
-        balanced_ventilation: zone
-            .get("Balanced Ventilation")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        sensible_recovery_efficiency: number("Sensible Recovery Efficiency (-)").unwrap_or(0.0),
-        latent_recovery_efficiency: number("Latent Recovery Efficiency (-)").unwrap_or(0.0),
-        enable_humidity: None,
-    }
-}
-
-fn envelope_spec(run: &Value) -> EnvelopeSpec {
-    let average = |key: &str| run["location"][key].as_f64().expect("an average");
-    let mut occupancy = OccupancySpec::default();
-    let share = |key: &str, default: f64| {
-        run["occupancy"]
-            .get(key)
-            .and_then(Value::as_f64)
-            .unwrap_or(default)
-    };
-    occupancy.gain_per_occupant_w = share("Gain per Occupant (W)", occupancy.gain_per_occupant_w);
-    occupancy.convective_gain_fraction = share(
-        "Convective Gain Fraction (-)",
-        occupancy.convective_gain_fraction,
-    );
-    occupancy.radiative_gain_fraction = share(
-        "Radiative Gain Fraction (-)",
-        occupancy.radiative_gain_fraction,
-    );
-    occupancy.latent_gain_fraction =
-        share("Latent Gain Fraction (-)", occupancy.latent_gain_fraction);
-    EnvelopeSpec {
-        zones: run["zones"]
-            .as_object()
-            .expect("zones")
-            .iter()
-            .map(|(name, zone)| zone_spec(name, zone))
-            .collect(),
-        boundaries: run["boundaries"]
-            .as_array()
-            .expect("boundaries")
-            .iter()
-            .map(boundary_spec)
-            .collect(),
-        location: Location {
-            average_wind_speed_m_per_s: average("Average Wind Speed (m/s)"),
-            average_ambient_temperature_c: average("Average Ambient Temperature (C)"),
-            average_ground_temperature_c: average("Average Ground Temperature (C)"),
-        },
-        occupancy,
-        initial_indoor_temperature_c: run["initial_indoor_temperature_c"]
-            .as_f64()
-            .expect("a temperature"),
-        external_radiation: match run["external_radiation"].as_str().expect("a method") {
-            "full" => ExternalRadiation::Full,
-            "linear" => ExternalRadiation::Linear,
-            "none" => ExternalRadiation::None,
-            other => panic!("unknown method {other}"),
-        },
-        internal_radiation: match run["internal_radiation"].as_str().expect("a method") {
-            "full" => InternalRadiation::Full,
-            "none" => InternalRadiation::None,
-            other => panic!("unknown method {other}"),
-        },
-        component_loads: run["component_loads"].as_bool().expect("a flag"),
-    }
-}
-
-/// Compare a row of values that may hold nulls: OCHRE keeps no temperature
-/// for a surface on the ground.
-fn check_row(
-    deviation: &mut Deviation,
-    here: &[f64],
-    expected: &Value,
-    scale: Option<f64>,
-    what: &str,
-    step: usize,
-) {
-    let expected = expected.as_array().expect("a row");
-    assert_eq!(here.len(), expected.len(), "{what} at {step}");
-    for (k, (here, expected)) in here.iter().zip(expected).enumerate() {
-        let Some(expected) = expected.as_f64() else {
-            continue;
-        };
-        let what = format!("{what} {k}");
-        match scale {
-            Some(scale) => deviation.check_scaled(*here, expected, scale, &what, step),
-            None => deviation.check(*here, expected, &what, step),
-        }
-    }
-}
-
 fn compare_run(run: &Value) {
     let name = run["name"].as_str().expect("a name");
     let steps = usize::try_from(run["steps"].as_u64().expect("steps")).expect("usize");
     let step_s = u32::try_from(run["step_s"].as_u64().expect("step_s")).expect("u32");
-    let mut schedule = ScheduleTable::new();
-    for (column, values) in run["schedule"].as_object().expect("a schedule") {
-        schedule.insert(column.clone(), numbers(values));
-    }
+    let schedule = schedule_table(run);
     let mut envelope = Envelope::new(
         &envelope_spec(run),
         &TimeGrid::new(step_s, steps),

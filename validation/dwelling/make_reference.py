@@ -58,6 +58,8 @@ from ochre.Models.Envelope import Boundary, Envelope
 from ochre.utils import default_input_path, load_csv, load_hpxml, load_schedule
 import ochre.utils.envelope as envelope_utils
 import ochre.utils.equipment as equipment_utils
+from ochre.Equipment import EQUIPMENT_BY_NAME
+from ochre.Equipment.HVAC import DynamicHVAC
 from ochre.utils.units import convert
 
 START = dt.datetime(2018, 1, 1)
@@ -2251,38 +2253,73 @@ LOCATION_KEYS = [
 ]
 
 
-def envelope_run(
-    name, building, start, minutes, steps, indoor, description,
-    external="full", internal="full", component_loads=False, full_every=10,
-):
-    """Step OCHRE's `Envelope` for one sample building, without equipment.
+def envelope_setup(building, start, minutes, steps, indoor, external="full", internal="full", component_loads=False):
+    """OCHRE's `Envelope` for one sample building and what it was built from.
 
-    The indoor temperature at the start is given, so OCHRE draws no random
-    one. Zone values are recorded at every step; all states, inputs and
-    surface values at the first steps and every `full_every`-th after.
+    The indoor temperature at the start is given, so OCHRE draws no random one.
     """
     _, hpxml, schedule_file = building
     time_res = dt.timedelta(minutes=minutes)
     duration = time_res * steps
     properties, schedule, location = sample_building(hpxml, schedule_file, time_res, duration, start)
+    sim_args = dict(
+        start_time=start,
+        time_res=time_res,
+        duration=duration,
+        schedule=schedule,
+        initial_schedule=schedule.loc[start].to_dict(),
+        save_results=False,
+    )
     with contextlib.redirect_stdout(io.StringIO()):
         resolved = envelope_utils.get_boundary_rc_values(
             copy.deepcopy(properties["boundaries"]), time_res=time_res
         )
         env = Envelope(
             **copy.deepcopy(properties),
+            **sim_args,
             location=location,
-            start_time=start,
-            time_res=time_res,
-            duration=duration,
-            schedule=schedule,
-            initial_schedule=schedule.loc[start].to_dict(),
             initial_temp_setpoint=indoor,
             external_radiation_method=external,
             internal_radiation_method=internal,
             verbosity=7 if component_loads else 3,
-            save_results=False,
         )
+    description = {
+        "step_s": minutes * 60,
+        "steps": steps,
+        "initial_indoor_temperature_c": float(indoor),
+        "external_radiation": external,
+        "internal_radiation": internal,
+        "component_loads": component_loads,
+        "location": {key: float(location[key]) for key in LOCATION_KEYS},
+        "occupancy": {key: properties["occupancy"][key] for key in OCCUPANCY_KEYS if key in properties["occupancy"]},
+        "zones": {
+            zone_name: {key: zone[key] for key in ZONE_KEYS if key in zone}
+            for zone_name, zone in properties["zones"].items()
+        },
+        "boundaries": [
+            {"name": bd_name, "properties": {key: bd[key] for key in BOUNDARY_KEYS if key in bd}}
+            for bd_name, bd in resolved.items()
+        ],
+        "schedule": {
+            column: [float(x) for x in env.schedule[column].iloc[:steps]] for column in env.schedule.columns
+        },
+        "zone_names": [zone.name for zone in env.zones.values()],
+        "state_names": list(env.state_names),
+        "input_names": list(env.input_names),
+    }
+    return env, description, properties, location, sim_args
+
+
+def envelope_run(
+    name, building, start, minutes, steps, indoor, description,
+    external="full", internal="full", component_loads=False, full_every=10,
+):
+    """Step OCHRE's `Envelope` for one sample building, without equipment.
+
+    Zone values are recorded at every step; all states, inputs and surface
+    values at the first steps and every `full_every`-th after.
+    """
+    env, setup, _, _, _ = envelope_setup(building, start, minutes, steps, indoor, external, internal, component_loads)
     zones = list(env.zones.values())
     surfaces = []
     for bd in env.boundaries:
@@ -2324,28 +2361,7 @@ def envelope_run(
     return {
         "name": name,
         "description": description,
-        "step_s": minutes * 60,
-        "steps": steps,
-        "initial_indoor_temperature_c": float(indoor),
-        "external_radiation": external,
-        "internal_radiation": internal,
-        "component_loads": component_loads,
-        "location": {key: float(location[key]) for key in LOCATION_KEYS},
-        "occupancy": {key: properties["occupancy"][key] for key in OCCUPANCY_KEYS if key in properties["occupancy"]},
-        "zones": {
-            zone_name: {key: zone[key] for key in ZONE_KEYS if key in zone}
-            for zone_name, zone in properties["zones"].items()
-        },
-        "boundaries": [
-            {"name": bd_name, "properties": {key: bd[key] for key in BOUNDARY_KEYS if key in bd}}
-            for bd_name, bd in resolved.items()
-        ],
-        "schedule": {
-            column: [float(x) for x in env.schedule[column].iloc[:steps]] for column in env.schedule.columns
-        },
-        "zone_names": [zone.name for zone in zones],
-        "state_names": list(env.state_names),
-        "input_names": list(env.input_names),
+        **setup,
         "initial_states": initial_states,
         "every": every,
         "full_steps": full_steps,
@@ -2478,6 +2494,271 @@ def case_coil():
     }
 
 
+HVAC_BACKUP_KEYS = [
+    "Backup Capacity (W)",
+    "Backup EIR (-)",
+    "Heat Pump Lockout Temperature (C)",
+    "Backup Lockout Temperature (C)",
+    "Backup Setpoint Offset (C)",
+    "Backup Lockout Time (minutes)",
+    "Backup Soft Lockout Time (minutes)",
+    "Minimum Backup On Time (minutes)",
+]
+
+
+def hvac_shr(equipment_name, cls, args):
+    """The SHR per speed OCHRE uses: the given one, or for several speeds the multispeed table's."""
+    n_speeds = args.get("Number of Speeds (-)", 1) if issubclass(cls, DynamicHVAC) else 1
+    if n_speeds == 1:
+        shr = args.get("SHR (-)")
+        return None if shr is None else [float(shr)]
+    table = load_csv("HVAC Multispeed Parameters.csv")
+    row = table.loc[
+        (table["HVAC Name"] == equipment_name)
+        & (table["HVAC Efficiency"] == args["Rated Efficiency"])
+        & (table["Number of Speeds"] == n_speeds)
+    ].iloc[0]
+    return [1.0 if np.isnan(row[f"SHR {i + 1}"]) else float(row[f"SHR {i + 1}"]) for i in range(n_speeds)]
+
+
+def hvac_run(
+    name, building, equipment_name, start, minutes, steps, indoor, description,
+    setpoint=None, control=None, **overrides,
+):
+    """Step one OCHRE heating or cooling device that holds an `Envelope`.
+
+    The device is the main simulator and the envelope its sub-simulator, so
+    each step is one `update()` of the device. The sample buildings have heat
+    pumps; other devices start from the heat pump's properties, with
+    `overrides`. `setpoint` gives the setpoint per step in place of the
+    building's schedule; `control` an external control signal per step.
+    """
+    env, setup, properties, location, sim_args = envelope_setup(building, start, minutes, steps, indoor)
+    cls = EQUIPMENT_BY_NAME[equipment_name]
+    end_use = cls.end_use
+    setpoint_column = f"{end_use} Setpoint (C)"
+    if setpoint is not None:
+        schedule = sim_args["schedule"].copy()
+        values = [float(setpoint(i)) for i in range(steps)]
+        schedule[setpoint_column] = values + [values[-1]] * (len(schedule) - steps)
+        sim_args["schedule"] = schedule
+        sim_args["initial_schedule"] = schedule.loc[start].to_dict()
+    properties = copy.deepcopy(properties)
+    properties["location"] = location
+    with contextlib.redirect_stdout(io.StringIO()):
+        equipment = equipment_utils.update_equipment_properties(properties, **sim_args)
+        args = dict(equipment["ASHP Heater" if end_use == "HVAC Heating" else "ASHP Cooler"])
+        # The ZIP data are those of the heat pump; take the device's own.
+        for key in ZIP_COLUMNS:
+            args.pop(key, None)
+        args.update(ZIP.get(equipment_name, {}))
+        args.update(overrides)
+        shr = hvac_shr(equipment_name, cls, args)
+        eq = cls(name=equipment_name, envelope_model=env, **{**sim_args, **args})
+    assert eq.main_simulator and eq.sub_simulators == [env]
+    dynamic = isinstance(eq, DynamicHVAC)
+    backup = None
+    if hasattr(eq, "er_capacity_rated"):
+        backup = {key: args[key] for key in HVAC_BACKUP_KEYS if key in args}
+    hvac = {
+        "kind": equipment_name,
+        "capacity_w": [float(c) for c in eq.capacity_list[1:]],
+        "eir": [float(e) for e in eq.eir_list[1:]],
+        "shr": shr,
+        "rated_auxiliary_power_w": float(args["Rated Auxiliary Power (W)"]),
+        "minimum_capacity_w": float(eq.capacity_min),
+        "conditioned_space_fraction": float(eq.space_fraction),
+        # What OCHRE computed by ASHRAE 152 where the building gives duct leakage.
+        "duct_dse": float(args.get("Ducts", {}).get("DSE (-)") or eq.duct_dse),
+        "duct_zone": args.get("Ducts", {}).get("Zone"),
+        "basement_airflow_ratio": float(eq.basement_heat_frac),
+        "zone_fractions": {zone.name: float(f) for zone, f in eq.zone_fractions.items()},
+        "deadband_k": float(eq.temp_deadband),
+        "deadband_offset": float(eq.deadband_offset),
+        "use_ideal_capacity": bool(eq.use_ideal_capacity),
+        "minimum_on_time_min": float(args.get(f"{end_use} Minimum On Time", 0)),
+        "minimum_off_time_min": float(args.get(f"{end_use} Minimum Off Time", 0)),
+        "two_speed_control": eq.control_type if dynamic else None,
+        "minimum_low_time_min": float(args.get("Minimum Low Time (minutes)", 5)),
+        "minimum_high_time_min": float(args.get("Minimum High Time (minutes)", 5)),
+        "startup_capacity_degradation": float(eq.c_d) if dynamic else 0.0,
+        "disable_biquadratics": bool(dynamic and eq.biquad_params is None),
+        "disable_part_load_factor": bool(args.get("Disable HVAC Part Load Factor", False)),
+        "backup": backup,
+        "zip": {key: args[key] for key in ZIP_COLUMNS} if "Zp" in args else None,
+    }
+    zones = list(env.zones.values())
+    keys = [
+        "electric_kw", "reactive_kvar", "gas_therms_per_hour", "capacity", "capacity_ideal", "capacity_max",
+        "eir", "shr", "speed", "fan_power", "delivered", "sensible_gain", "latent_gain", "er_capacity",
+        "setpoint", "deadband", "humidity_ratio", "unmet_hvac_load",
+    ]
+    rows = {key: [] for key in keys + ["mode", "time_in_mode_s", "zone_temperature"]}
+    with contextlib.redirect_stdout(io.StringIO()):
+        for i in range(steps):
+            eq.update(control_signal=control[i] if control else None)
+            values = [
+                eq.electric_kw, eq.reactive_kvar, eq.gas_therms_per_hour, eq.capacity, eq.capacity_ideal,
+                eq.capacity_max, eq.eir, eq.shr, eq.speed_idx, eq.fan_power, abs(eq.delivered_heat) * eq.duct_dse,
+                eq.sensible_gain, eq.latent_gain, getattr(eq, "er_capacity", 0), eq.temp_setpoint,
+                eq.temp_deadband, env.indoor_zone.humidity.w, env.unmet_hvac_load,
+            ]
+            for key, value in zip(keys, values):
+                rows[key].append(float(value))
+            rows["mode"].append(eq.mode)
+            rows["time_in_mode_s"].append(int(eq.time_in_mode.total_seconds()))
+            rows["zone_temperature"].append([float(z.temperature) for z in zones])
+    for column in eq.schedule.columns:
+        setup["schedule"][column] = [float(x) for x in eq.schedule[column].iloc[:steps]]
+    return {
+        "name": name,
+        "description": description,
+        **setup,
+        "hvac": hvac,
+        "control": control,
+        "modes": list(eq.modes),
+        "mode_cycles": {mode: int(count) for mode, count in eq.mode_cycles.items()},
+        "rows": rows,
+    }
+
+
+def case_hvac():
+    resstock, beopt = SAMPLE_BUILDINGS
+    day = lambda month, day, hour=0: dt.datetime(2018, month, day, hour)
+    rng = np.random.default_rng(4107)
+
+    def some(steps, share, signal):
+        """`signal()` at about `share` of the steps, nothing at the others."""
+        return [signal() if rng.random() < share else None for _ in range(steps)]
+
+    setback = lambda low, high, down, up: (lambda i: low if down <= i < up else high)
+    furnace = {"Capacity (W)": 12000.0, "EIR (-)": 1 / 0.92, "Rated Auxiliary Power (W)": 300.0}
+    runs = [
+        hvac_run(
+            "ashp_heater_thermostat_1min", resstock, "ASHP Heater", day(1, 1), 1, 240, 20.0,
+            "A single-speed heat pump behind a thermostat with ducts in the crawlspace: defrost, startup, "
+            "and the backup element locked out for a while after the setpoint is raised.",
+            setpoint=setback(18.0, 21.0, 60, 120),
+            **{"Backup Lockout Time (minutes)": 10, "Backup Soft Lockout Time (minutes)": 30,
+               "Minimum Backup On Time (minutes)": 3},
+        ),
+        hvac_run(
+            "ashp_heater_ideal_15min", beopt, "ASHP Heater", day(1, 1), 15, 96, 19.0,
+            "A heat pump with ideal capacity, ducts in the attic, and control signals: setpoint, capacity, "
+            "capacity limits for pump and element, and a load fraction of zero.",
+            control=some(96, 0.5, lambda: [
+                {"Setpoint": float(rng.uniform(17, 23))},
+                {"Capacity": float(rng.uniform(0, 12000))},
+                {"Max Capacity Fraction": float(rng.uniform(0.2, 1))},
+                {"Max ER Capacity Fraction": float(rng.choice([0, 0.5, 1]))},
+                {"ER Capacity": float(rng.uniform(0, 5000)), "Deadband": float(rng.uniform(0.5, 2))},
+                {"Load Fraction": 0},
+            ][rng.integers(6)]),
+        ),
+        hvac_run(
+            "ashp_cooler_thermostat_1min", resstock, "ASHP Cooler", day(7, 10, 13), 1, 180, 23.0,
+            "A single-speed heat pump cooling behind a thermostat on a summer afternoon.",
+            setpoint=setback(24.0, 22.0, 90, 130),
+        ),
+        hvac_run(
+            "ashp_cooler_ideal_15min", beopt, "ASHP Cooler", day(7, 10), 15, 96, 24.0,
+            "Cooling with ideal capacity over a summer day, the capacity limited at some steps.",
+            setpoint=lambda i: 22.0 if i % 48 < 30 else 23.5,
+            control=some(96, 0.3, lambda: {"Max Capacity Fraction": float(rng.uniform(0.1, 1))}),
+        ),
+        hvac_run(
+            "ashp_cooler_two_speed_1min", beopt, "ASHP Cooler", day(7, 10, 14), 1, 180, 25.5,
+            "A two-speed heat pump cooling behind a thermostat, the high speed disabled at some steps.",
+            setpoint=setback(26.0, 23.0, 80, 110),
+            control=some(180, 0.2, lambda: {"Disable Speed 2": bool(rng.random() < 0.7)}),
+            **{"Number of Speeds (-)": 2, "Rated Efficiency": "17.0 SEER",
+               "Minimum Low Time (minutes)": 3, "Minimum High Time (minutes)": 2},
+        ),
+        hvac_run(
+            "ashp_heater_two_speed_setpoint_1min", resstock, "ASHP Heater", day(1, 1, 5), 1, 180, 20.0,
+            "A two-speed heat pump heating with the high speed on a second thermostat band.",
+            setpoint=setback(19.0, 21.0, 50, 90), control_type="Setpoint",
+            **{"Number of Speeds (-)": 2, "Rated Efficiency": "8.7 HSPF"},
+        ),
+        hvac_run(
+            "ashp_cooler_variable_speed_5min", resstock, "ASHP Cooler", day(7, 10, 8), 5, 144, 23.0,
+            "A variable-speed heat pump cooling: four speeds, ideal capacity between them.",
+            **{"Number of Speeds (-)": 4, "Rated Efficiency": "22.0 SEER"},
+        ),
+        hvac_run(
+            "mshp_heater_variable_speed_10min", beopt, "MSHP Heater", day(1, 2), 10, 144, 20.0,
+            "A minisplit heating with four speeds, its pan heater below freezing, no ducts.",
+            **{"Number of Speeds (-)": 4, "Rated Efficiency": "11.0 HSPF", "Ducts": {"DSE (-)": 1}},
+        ),
+        hvac_run(
+            "mshp_cooler_variable_speed_10min", beopt, "MSHP Cooler", day(7, 10, 6), 10, 108, 24.0,
+            "A minisplit cooling with four speeds.",
+            setpoint=lambda i: 22.0,
+            **{"Number of Speeds (-)": 4, "Rated Efficiency": "20.0 SEER", "Ducts": {"DSE (-)": 1}},
+        ),
+        hvac_run(
+            "heat_pump_heater_thermostat_1min", beopt, "Heat Pump Heater", day(1, 1, 3), 1, 150, 20.5,
+            "A heat pump without backup element behind a thermostat, with minimum on and off times.",
+            **{"HVAC Heating Minimum On Time": 6, "HVAC Heating Minimum Off Time": 4},
+        ),
+        hvac_run(
+            "air_conditioner_thermostat_1min", beopt, "Air Conditioner", day(5, 1, 3), 1, 150, 27.0,
+            "A central air conditioner behind a thermostat on a cool night: off at first, with its "
+            "crankcase heater running, then cooling.",
+            setpoint=lambda i: 28.0 if i < 12 else 20.0,
+        ),
+        hvac_run(
+            "room_ac_thermostat_1min", resstock, "Room AC", day(7, 10, 15), 1, 150, 22.5,
+            "A room air conditioner for 40 percent of the space.",
+            **{"Capacity (W)": 3500.0, "EIR (-)": 0.33, "Rated Auxiliary Power (W)": 0.0, "Ducts": {},
+               "Conditioned Space Fraction (-)": 0.4, "Deadband Temperature (C)": 0.6},
+        ),
+        hvac_run(
+            "generic_cooler_ideal_15min", resstock, "Generic Cooler", day(7, 11), 15, 96, 23.0,
+            "OCHRE's ideal cooler, with a minimum capacity.",
+            **{"Minimum Capacity (W)": 1500.0, "Ducts": {"DSE (-)": 0.9, "Zone": "Attic"}},
+        ),
+        hvac_run(
+            "gas_furnace_thermostat_1min", resstock, "Gas Furnace", day(1, 1, 2), 1, 150, 20.0,
+            "A gas furnace behind a thermostat: gas for heat, electricity for the fan; a fifth of the "
+            "heat to the crawlspace, where the ducts are too.",
+            **furnace, **{"Ducts": {"DSE (-)": 0.85, "Zone": "Foundation"}, "Basement Airflow Ratio (-)": 0.2},
+        ),
+        hvac_run(
+            "electric_furnace_ideal_15min", beopt, "Electric Furnace", day(1, 1), 15, 96, 19.0,
+            "An electric furnace with ideal capacity and a setback at night.",
+            **{"Capacity (W)": 14000.0, "EIR (-)": 1.0},
+        ),
+        hvac_run(
+            "electric_baseboard_thermostat_1min", resstock, "Electric Baseboard", day(1, 1, 20), 1, 120, 20.5,
+            "Electric baseboards: no fan and no ducts.",
+            **{"Capacity (W)": 11000.0, "EIR (-)": 1.0, "Rated Auxiliary Power (W)": 0.0, "Ducts": {"DSE (-)": 1}},
+        ),
+        hvac_run(
+            "gas_boiler_condensing_ideal_15min", beopt, "Gas Boiler", day(1, 1), 15, 72, 20.0,
+            "A condensing gas boiler with ideal capacity: efficiency by part load and return temperature.",
+            **{"Capacity (W)": 16000.0, "EIR (-)": 1 / 0.95, "Rated Auxiliary Power (W)": 120.0,
+               "Ducts": {"DSE (-)": 1}},
+        ),
+        hvac_run(
+            "gas_boiler_thermostat_1min", resstock, "Gas Boiler", day(1, 1, 9), 1, 120, 20.0,
+            "A non-condensing gas boiler behind a thermostat.",
+            **{"Capacity (W)": 13000.0, "EIR (-)": 1 / 0.8, "Rated Auxiliary Power (W)": 100.0,
+               "Ducts": {"DSE (-)": 1}},
+        ),
+    ]
+    return {
+        "meta": meta(
+            "hvac",
+            "public",
+            "OCHRE's heating and cooling equipment, each alone with the Envelope of a sample building in "
+            "Denver weather. The device is the main simulator and the envelope its sub-simulator; each "
+            "step is one update() of the device.",
+        ),
+        "runs": runs,
+    }
+
+
 def case_zip_table():
     return {
         "meta": meta(
@@ -2491,6 +2772,7 @@ def case_zip_table():
 
 CASES = [
     case_coil,
+    case_hvac,
     case_envelope,
     case_envelope_boundaries,
     case_humidity,

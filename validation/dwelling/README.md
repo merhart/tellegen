@@ -45,7 +45,8 @@ Each reference file names one of these in `meta.drive`.
   schedule, so its ZIP equations run at a voltage other than 1 only this way.
 - `dwelling_harness`: the unmodified `Dwelling.update` on a Dwelling built
   without `Dwelling.__init__`, holding scheduled loads and no envelope. A
-  complete OCHRE Dwelling replaces it once HVAC is translated.
+  complete OCHRE Dwelling replaces it once the crate's dwelling holds
+  envelope and HVAC.
 
 For the RC models the script also writes exact discrete matrices, computed
 with mpmath at 60 digits from OCHRE's continuous matrices. mpmath is not an
@@ -85,6 +86,27 @@ OCHRE dependency; it is in `requirements.lock` for this purpose only.
   cm^2 as if it were in ft^2, the unit of the ResStock code it follows. The
   area for natural ventilation is therefore 10.76 times smaller than the
   windows give. `envelope.json` records it in its summer runs.
+- **A load fraction of 0 does not switch heating off.** `HVAC.update_external_control`
+  turns "Load Fraction" 0 into an external capacity of 0, which only the ideal
+  capacity algorithm reads. Equipment behind a thermostat ignores the signal.
+  Under ideal capacity an `ASHPHeater` sets its heat pump's capacity to 0 and
+  then gives the backup element what is missing, so the signal turns a heat
+  pump into resistance heating: in `hvac.json`, run `ashp_heater_ideal_15min`,
+  power rises from 2.07 to 3.59 kW at step 57.
+- **Only heat pumps with a backup element start up slowly.**
+  `DynamicHVAC.calc_startup_capacity_degredation` applies the degradation
+  while "HP" is in the mode's name. Only `ASHPHeater` has such modes; an air
+  conditioner, an `ASHPCooler` or a plain `HeatPumpHeater` is "On" or "Off" and
+  delivers full capacity from the first minute, whatever its "Startup Capacity
+  Degradation (-)".
+- **The part load curve for low-efficiency equipment is never read.**
+  `AirConditioner` below 13 SEER and `HeatPumpHeater` from 7 HSPF store other
+  coefficients under the key `eir_plf`; the curve is read from `eir_plr`.
+- **Capacity columns of the schedule are write-only.** `HVAC` accepts the
+  schedule columns "... Capacity (W)" and "... Max Capacity Fraction (-)" and
+  writes a control signal into them where they exist, but reads neither, so
+  with these columns the signals "Capacity" and "Max Capacity Fraction" are
+  lost. "ER Capacity" writes to the heat pump's column.
 - **`Equipment.run_zip` uses the coefficients crosswise.** Real power is scaled
   with `Zq, Iq, Pq` and reactive power with `Zp, Ip, Pp`.
   `scheduled_injected_voltage.json` records it.
@@ -155,6 +177,16 @@ in the same order.
 
 The cooling coil functions are compared in `tests/ochre_coil.rs` within 1e-12;
 the largest difference seen is 9e-15.
+
+Heating and cooling equipment is compared in `tests/ochre_hvac.rs`: 18 runs,
+each an OCHRE device that holds the `Envelope` of a sample building as its
+sub-simulator, stepped with `update()`. The script takes the device's
+properties from the building's heat pump and overrides them per run; the duct
+efficiency is the one OCHRE computed. Modes, the time in each mode and the
+number of mode changes must be equal; power, capacity, efficiency, sensible
+heat ratio, speed, setpoint, unmet load and all zone temperatures must agree
+within 1e-10, capacities and heat relative to 1 kW. The largest differences
+seen are 3e-12 and 2e-11.
 
 To write only some files, name their cases after the folder, for example
 `... tests/data/ochre envelope envelope_boundaries`.

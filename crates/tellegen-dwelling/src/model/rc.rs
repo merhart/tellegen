@@ -337,16 +337,32 @@ impl RcModel {
         1.0 / factor * (desired - from_states - from_inputs)
     }
 
-    /// `RCModel.solve_for_input` as OCHRE computes it for an output: the
-    /// change of one input that brings state `state` to `desired` at the end
-    /// of the step. It differs from [`RcModel::solve_for_inputs`] only in
-    /// the order of its sums.
-    pub fn solve_for_input_as_output(&self, state: usize, input: usize, desired: f64) -> f64 {
+    /// `RCModel.solve_for_inputs` as OCHRE computes it for an output: the
+    /// size of an input change that brings state `state` to `desired` at the
+    /// end of the step, spread over the inputs `inputs` in the proportions
+    /// `ratios`. It differs from [`RcModel::solve_for_inputs`] only in the
+    /// order of its sums.
+    pub fn solve_for_inputs_as_output(
+        &self,
+        state: usize,
+        inputs: &[usize],
+        desired: f64,
+        ratios: &[f64],
+    ) -> f64 {
         let model = &self.model;
+        let factor = inputs
+            .iter()
+            .zip(ratios)
+            .fold(0.0, |sum, (u, ratio)| sum + model.b[(state, *u)] * ratio);
         let dot = |row: &[f64], v: &[f64]| row.iter().zip(v).map(|(a, b)| a * b).sum::<f64>();
         let current =
             dot(model.a.row(state), model.states()) + dot(model.b.row(state), model.inputs_init());
-        1.0 / model.b[(state, input)] * (desired - current)
+        1.0 / factor * (desired - current)
+    }
+
+    /// `RCModel.solve_for_input` for an output: one input.
+    pub fn solve_for_input_as_output(&self, state: usize, input: usize, desired: f64) -> f64 {
+        self.solve_for_inputs_as_output(state, &[input], desired, &[1.0])
     }
 }
 

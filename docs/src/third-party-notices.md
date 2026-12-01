@@ -155,6 +155,11 @@ The psychrometric functions translate those of
 licensed, Copyright (c) 2018-2020 The PsychroLib Contributors
 (`crates/tellegen-dwelling/licenses/PsychroLib-LICENSE`).
 The ZIP table cites its sources per row in OCHRE's `ZIP Parameters.csv`. The
+performance curves of air conditioners and heat pumps under
+`crates/tellegen-dwelling/src/ochre_defaults` are OCHRE's `Biquadratic *.csv`
+files, unchanged and compiled into the crate; OCHRE cites D. Cutler et al.,
+"Improved Modeling of Residential Air Conditioners and Heat Pumps for Energy
+Calculations", NREL/TP-5500-56354, 2013. The
 files under `crates/tellegen-dwelling/tests/data/ochre` hold output of OCHRE
 runs; they are test data and are not compiled into any tellegen artifact.
 

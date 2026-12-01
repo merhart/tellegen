@@ -3,7 +3,11 @@
 #![allow(dead_code)]
 
 use serde_json::Value;
-use tellegen_dwelling::envelope::BoundarySpec;
+use tellegen_dwelling::envelope::{
+    BoundarySpec, EnvelopeSpec, ExternalRadiation, InfiltrationMethod, InternalRadiation, Location,
+    OccupancySpec, ZoneName, ZoneSpec,
+};
+use tellegen_dwelling::ScheduleTable;
 use tellegen_dwelling::{Control, ZipChoice, ZipModel};
 
 /// Agreement required between this crate and OCHRE, relative to the larger of
@@ -163,7 +167,7 @@ pub fn check_storage(
 
 /// One of OCHRE's control dictionaries; `null` and `{}` are both no signal.
 pub fn control(value: &Value) -> Option<Control> {
-    const KEYS: [&str; 19] = [
+    const KEYS: [&str; 27] = [
         "Load Fraction",
         "P Setpoint",
         "Gas Setpoint",
@@ -183,6 +187,14 @@ pub fn control(value: &Value) -> Option<Control> {
         "Q Setpoint",
         "Power Factor",
         "Priority",
+        "Capacity",
+        "Max Capacity Fraction",
+        "ER Capacity",
+        "Max ER Capacity Fraction",
+        "Disable Speed 1",
+        "Disable Speed 2",
+        "Disable Speed 3",
+        "Disable Speed 4",
     ];
     let map = value.as_object()?;
     // A key with `null` is one OCHRE reads as absent.
@@ -221,6 +233,24 @@ pub fn control(value: &Value) -> Option<Control> {
                 other => panic!("unknown priority {other}"),
             }
         }),
+        capacity_w: field("Capacity"),
+        max_capacity_fraction: field("Max Capacity Fraction"),
+        er_capacity_w: field("ER Capacity"),
+        max_er_capacity_fraction: field("Max ER Capacity Fraction"),
+        // OCHRE reads a missing or false "Disable Speed" alike, but only a
+        // signal that has one of the keys names the speeds here.
+        disable_speeds: map
+            .keys()
+            .any(|key| key.starts_with("Disable Speed"))
+            .then(|| {
+                (1..=4)
+                    .filter(|speed| {
+                        map.get(&format!("Disable Speed {speed}"))
+                            .and_then(Value::as_bool)
+                            == Some(true)
+                    })
+                    .collect()
+            }),
     })
 }
 
@@ -254,5 +284,137 @@ pub fn boundary_spec(boundary: &Value) -> BoundarySpec {
             .get("Radiant Barrier")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+    }
+}
+
+/// A zone from OCHRE's property names.
+pub fn zone_spec(name: &str, zone: &Value) -> ZoneSpec {
+    let number = |key: &str| zone.get(key).and_then(Value::as_f64);
+    let method =
+        zone.get("Infiltration Method")
+            .and_then(Value::as_str)
+            .map(|method| match method {
+                "ASHRAE" => InfiltrationMethod::Ashrae,
+                "ELA" => InfiltrationMethod::Ela,
+                "ACH" => InfiltrationMethod::Ach,
+                other => panic!("unknown infiltration method {other}"),
+            });
+    let coefficient = |key: &str| number(key).expect("an ASHRAE coefficient");
+    ZoneSpec {
+        name: match name {
+            "Indoor" => ZoneName::Indoor,
+            "Foundation" => ZoneName::Foundation,
+            "Garage" => ZoneName::Garage,
+            "Attic" => ZoneName::Attic,
+            other => panic!("unknown zone {other}"),
+        },
+        volume_m3: number("Volume (m^3)").expect("a volume"),
+        thermal_mass_multiplier: number("Thermal Mass Multiplier").unwrap_or(7.0),
+        infiltration_method: method,
+        ashrae: (method == Some(InfiltrationMethod::Ashrae))
+            .then(|| ["inf_n_i", "inf_sft", "inf_c", "inf_Cs", "inf_Cw"].map(coefficient)),
+        ela_cm2: number("ELA (cm^2)"),
+        ela_stack_coefficient: number("ELA stack coefficient (L/s/cm^4/K)"),
+        ela_wind_coefficient: number("ELA wind coefficient (L/s/cm^4/(m/s))"),
+        air_changes_per_hour: number("Air Changes (1/hour)"),
+        balanced_ventilation: zone
+            .get("Balanced Ventilation")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        sensible_recovery_efficiency: number("Sensible Recovery Efficiency (-)").unwrap_or(0.0),
+        latent_recovery_efficiency: number("Latent Recovery Efficiency (-)").unwrap_or(0.0),
+        enable_humidity: None,
+    }
+}
+
+/// The envelope of a reference run: its zones, boundaries, location and
+/// options, as `envelope_setup` in `make_reference.py` records them.
+pub fn envelope_spec(run: &Value) -> EnvelopeSpec {
+    let average = |key: &str| run["location"][key].as_f64().expect("an average");
+    let mut occupancy = OccupancySpec::default();
+    let share = |key: &str, default: f64| {
+        run["occupancy"]
+            .get(key)
+            .and_then(Value::as_f64)
+            .unwrap_or(default)
+    };
+    occupancy.gain_per_occupant_w = share("Gain per Occupant (W)", occupancy.gain_per_occupant_w);
+    occupancy.convective_gain_fraction = share(
+        "Convective Gain Fraction (-)",
+        occupancy.convective_gain_fraction,
+    );
+    occupancy.radiative_gain_fraction = share(
+        "Radiative Gain Fraction (-)",
+        occupancy.radiative_gain_fraction,
+    );
+    occupancy.latent_gain_fraction =
+        share("Latent Gain Fraction (-)", occupancy.latent_gain_fraction);
+    EnvelopeSpec {
+        zones: run["zones"]
+            .as_object()
+            .expect("zones")
+            .iter()
+            .map(|(name, zone)| zone_spec(name, zone))
+            .collect(),
+        boundaries: run["boundaries"]
+            .as_array()
+            .expect("boundaries")
+            .iter()
+            .map(boundary_spec)
+            .collect(),
+        location: Location {
+            average_wind_speed_m_per_s: average("Average Wind Speed (m/s)"),
+            average_ambient_temperature_c: average("Average Ambient Temperature (C)"),
+            average_ground_temperature_c: average("Average Ground Temperature (C)"),
+        },
+        occupancy,
+        initial_indoor_temperature_c: run["initial_indoor_temperature_c"]
+            .as_f64()
+            .expect("a temperature"),
+        external_radiation: match run["external_radiation"].as_str().expect("a method") {
+            "full" => ExternalRadiation::Full,
+            "linear" => ExternalRadiation::Linear,
+            "none" => ExternalRadiation::None,
+            other => panic!("unknown method {other}"),
+        },
+        internal_radiation: match run["internal_radiation"].as_str().expect("a method") {
+            "full" => InternalRadiation::Full,
+            "none" => InternalRadiation::None,
+            other => panic!("unknown method {other}"),
+        },
+        component_loads: run["component_loads"].as_bool().expect("a flag"),
+    }
+}
+
+/// The schedule columns OCHRE resolved for a reference run.
+pub fn schedule_table(run: &Value) -> ScheduleTable {
+    let mut schedule = ScheduleTable::new();
+    for (column, values) in run["schedule"].as_object().expect("a schedule") {
+        schedule.insert(column.clone(), numbers(values));
+    }
+    schedule
+}
+
+/// Compare a row of values that may hold nulls: OCHRE keeps no temperature
+/// for a surface on the ground.
+pub fn check_row(
+    deviation: &mut Deviation,
+    here: &[f64],
+    expected: &Value,
+    scale: Option<f64>,
+    what: &str,
+    step: usize,
+) {
+    let expected = expected.as_array().expect("a row");
+    assert_eq!(here.len(), expected.len(), "{what} at {step}");
+    for (k, (here, expected)) in here.iter().zip(expected).enumerate() {
+        let Some(expected) = expected.as_f64() else {
+            continue;
+        };
+        let what = format!("{what} {k}");
+        match scale {
+            Some(scale) => deviation.check_scaled(*here, expected, scale, &what, step),
+            None => deviation.check(*here, expected, &what, step),
+        }
     }
 }

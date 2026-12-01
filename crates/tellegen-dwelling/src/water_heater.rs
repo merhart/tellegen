@@ -249,7 +249,7 @@ fn tank(
     })
 }
 
-fn zip_data(choice: ZipChoice, name: &str) -> Option<ZipData> {
+pub(crate) fn zip_data(choice: ZipChoice, name: &str) -> Option<ZipData> {
     match choice {
         ZipChoice::Table => ZipModel::for_equipment(name),
         ZipChoice::None => None,

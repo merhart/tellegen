@@ -30,6 +30,7 @@ Translated so far:
 | `Boundary`, `BoundarySurface` and their helpers in `utils/envelope.py` | `envelope::Boundary` |
 | `Zone`, `Envelope` | `envelope::Zone`, `envelope::Envelope` |
 | `calculate_shr`, `coil_ao_factor`, `coil_bypass_factor` in `utils/equipment.py` | `model::coil` |
+| `HVAC` and its classes: furnaces, boilers, baseboards, air conditioners, heat pumps | `Hvac` |
 | `WaterHeater`, `ElectricResistanceWaterHeater`, `HeatPumpWaterHeater` | `WaterHeater` |
 | `Generator`, `Battery` | `Battery` |
 | `EventBasedLoad`, `ElectricVehicle` with a given `event_schedule` | `ElectricVehicle` |
@@ -37,11 +38,17 @@ Translated so far:
 | `EventBasedLoad` with runs from the schedule | `EventLoad` |
 
 OCHRE samples a vehicle's parking events from charging data; here the caller
-gives them, and that sampling is not translated. Gas and tankless water heaters, gas
-generators and HVAC are not translated yet. Neither is duty cycle control of
-a water heater from outside. The building envelope is translated and runs by
-itself; a dwelling does not hold one until HVAC is translated, because OCHRE
-ties the two together.
+gives them, and that sampling is not translated. Gas and tankless water heaters and gas
+generators are not translated yet. Neither is duty cycle control of a water
+heater or of heating and cooling equipment from outside.
+
+The building envelope and the heating and cooling equipment are translated
+and run together, a device with its envelope, as `tests/ochre_hvac.rs` shows.
+A `Dwelling` does not hold them yet. Of the HVAC module three things are left
+to the caller: the ratings of a multi-speed device per speed, which OCHRE
+looks up in `HVAC Multispeed Parameters.csv`; the efficiency of the ducts,
+which OCHRE computes by ASHRAE 152; and nothing is offered for OCHRE's
+equivalent battery model of HVAC, which OCHRE marks as unfinished.
 
 ## Describe a dwelling
 
@@ -230,7 +237,12 @@ gives no reactive power; `{"custom": {...}}` states the seven values.
   power hold for the step; the priority stays as set. An event-based
   appliance accepts `delay_steps` (ignored once the run has started),
   `p_setpoint_kw` (the power of the run under way) and a `load_fraction` of
-  0 or 1.
+  0 or 1. Heating and cooling equipment accepts `setpoint_c` (for the step)
+  and `deadband_k`, and under ideal capacity `capacity_w` (for the step),
+  `max_capacity_fraction`, for the backup element of a heat pump
+  `er_capacity_w` and `max_er_capacity_fraction`, and a `load_fraction` of 0;
+  an air conditioner or heat pump also `disable_speeds`. See below for what
+  a load fraction of 0 does in OCHRE.
 
 With a dead grid, a dwelling with a battery in self-consumption first tries
 to run on it. If the battery brings the dwelling's net power under 1 W the
@@ -426,10 +438,31 @@ is given; OCHRE would otherwise draw it at random. Interior radiation as a
 resistance, infiltration as a resistance and model reduction are not
 translated.
 
-HVAC has begun with its cooling coil: the bypass and Ao factor of 45 coils at
-rated conditions and the sensible heat ratio at 402 operating points, half of
-which dry the air, agree with OCHRE's functions within 1e-12 (9e-15 seen),
+The cooling coil is compared by itself: the bypass and Ao factor of 45 coils
+at rated conditions and the sensible heat ratio at 402 operating points, half
+of which dry the air, agree with OCHRE's functions within 1e-12 (9e-15 seen),
 and the psychrometric functions they add with PsychroLib's (2e-16 seen).
+
+Heating and cooling equipment is compared in 18 runs, each device alone with
+the envelope of a sample building, as OCHRE runs a device that holds an
+envelope: heat pumps heating and cooling with one, two and four speeds,
+behind a thermostat and with ideal capacity, with defrosting, startup, the
+backup element and its lockouts; minisplits; a central and a room air
+conditioner; OCHRE's ideal cooler; gas and electric furnaces, baseboards, a
+condensing and a non-condensing gas boiler; ducts in the attic and the
+crawlspace; control signals for setpoint, deadband, capacity, capacity limits
+and disabled speeds. Over 2,472 steps every mode and the time in it are
+equal, and power, capacity, efficiency, sensible heat ratio, speed and all
+zone temperatures agree within 1e-10 (3e-12 seen; 2e-11 of a kW for heat).
+
+Reading and comparing found three things in OCHRE 0.9.2 that a user of
+control signals should know; the crate reproduces them. A `load_fraction` of
+0 does not switch off equipment behind a thermostat, and under ideal capacity
+it switches off a heat pump's compressor only, so the backup element takes
+the whole load. The startup degradation of capacity applies to heat pump
+heaters with a backup element only. And the part load curve OCHRE means to
+give low-efficiency equipment is stored where nothing reads it.
+`validation/dwelling/README.md` has the details.
 
 The storage view of the water heater, the vehicle and the battery is compared
 with OCHRE's equivalent battery model at every step of all those runs and in
@@ -443,5 +476,5 @@ Three kinds of reference run exist, and each file names its own: OCHRE's
 public update call; a device run with the voltage written into its schedule,
 the only way to reach OCHRE's ZIP equations at a voltage other than 1; and
 OCHRE's `Dwelling` update methods on a dwelling built without an envelope,
-which a complete OCHRE dwelling replaces once HVAC is translated.
-`validation/dwelling/README.md` describes how to write the files again.
+which a complete OCHRE dwelling replaces once a dwelling here holds envelope
+and HVAC. `validation/dwelling/README.md` describes how to write the files again.

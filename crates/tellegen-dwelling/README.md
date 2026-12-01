@@ -50,13 +50,17 @@ Translated so far:
   chains between the zones (living space, attic, garage, foundation), solar
   gains, long-wave radiation outdoors and between the surfaces of a zone,
   infiltration, forced and natural ventilation, and the indoor humidity. It
-  runs by itself, free-floating; a dwelling holds it once HVAC is translated.
-- a cooling coil's sensible heat ratio, the first piece of HVAC.
+  runs by itself or with heating and cooling equipment.
+- heating and cooling equipment acting on the envelope: gas and electric
+  furnaces, boilers, baseboards, air conditioners and heat pumps with one,
+  two or four speeds, a backup element, defrosting and ducts; behind a
+  thermostat or with ideal capacity. A `Dwelling` does not hold envelope and
+  HVAC yet; `tests/ochre_hvac.rs` shows how they step together.
 - the equivalent battery model: every device that stores energy also
   reports itself as a battery (energy, range, maximum power, efficiency,
   baseline power), so a controller can treat them alike.
 
-Not translated yet: OCHRE's sampling of vehicle parking events, the conversion of weather into PV power, gas water heaters, duty cycle control, gas generators and HVAC.
+Not translated yet: OCHRE's sampling of vehicle parking events, the conversion of weather into PV power, gas water heaters, duty cycle control, gas generators, and for HVAC the lookup of multi-speed ratings and the duct efficiency of ASHRAE 152.
 
 ```rust
 use tellegen_dwelling::{Dwelling, DwellingSpec, ScheduleTable, StepInputs};
