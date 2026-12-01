@@ -67,7 +67,7 @@ Translated so far:
   reports itself as a battery (energy, range, maximum power, efficiency,
   baseline power), so a controller can treat them alike.
 
-Not translated yet: OCHRE's sampling of vehicle parking events, the conversion of weather into PV power, duty cycle control, and for HVAC the lookup of multi-speed ratings and the duct efficiency of ASHRAE 152.
+Not translated yet: OCHRE's sampling of vehicle parking events, the conversion of weather into PV power, duty cycle control, and for HVAC the duct efficiency of ASHRAE 152.
 
 ```rust
 use tellegen_dwelling::{Dwelling, DwellingSpec, ScheduleTable, StepInputs};

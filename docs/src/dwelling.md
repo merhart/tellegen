@@ -46,11 +46,13 @@ A dwelling may have an `envelope`. Then it computes its indoor temperature
 and humidity, its devices give their heat to the living space, the water
 heater stands in it, and heating and cooling equipment (`"kind": "hvac"`)
 acts on it. OCHRE's initialization run before the first time step is not
-translated; the indoor temperature at the start is given. Of the HVAC module
-three things are left to the caller: the ratings of a multi-speed device per speed, which OCHRE
-looks up in `HVAC Multispeed Parameters.csv`; the efficiency of the ducts,
-which OCHRE computes by ASHRAE 152; and nothing is offered for OCHRE's
-equivalent battery model of HVAC, which OCHRE marks as unfinished.
+translated; the indoor temperature at the start is given. A heat pump with
+more than one speed takes its capacity, efficiency and sensible heat ratio
+per speed; `HvacSpec::set_multispeed` fills them from OCHRE's `HVAC
+Multispeed Parameters.csv` for a rated efficiency such as "17.0 SEER". Of
+the HVAC module one thing is left to the caller, the efficiency of the
+ducts, which OCHRE computes by ASHRAE 152; and nothing is offered for
+OCHRE's equivalent battery model of HVAC, which OCHRE marks as unfinished.
 
 ## Describe a dwelling
 

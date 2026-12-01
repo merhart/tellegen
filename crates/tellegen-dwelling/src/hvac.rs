@@ -9,10 +9,12 @@
 //! Conditioners and Heat Pumps for Energy Calculations"; the tables under
 //! `src/ochre_defaults` are OCHRE's.
 //!
-//! Not translated: duty cycle control, the lookup of multi-speed ratings in
-//! `HVAC Multispeed Parameters.csv` (the caller gives capacity, EIR and SHR
-//! per speed), the duct efficiency of ASHRAE 152 (the caller gives it), and
-//! the equivalent battery model, which OCHRE marks as unfinished.
+//! A device with more than one speed takes capacity, EIR and SHR per
+//! speed; [`HvacSpec::set_multispeed`] fills them from OCHRE's table.
+//!
+//! Not translated: duty cycle control, the duct efficiency of ASHRAE 152
+//! (the caller gives it), and the equivalent battery model, which OCHRE
+//! marks as unfinished.
 
 use serde::{Deserialize, Serialize};
 
@@ -392,6 +394,87 @@ fn biquadratics(
             }
         })
         .collect())
+}
+
+/// The ratings of a device with more than one speed, relative to its rated
+/// capacity: one row of OCHRE's `HVAC Multispeed Parameters.csv`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MultispeedRatings {
+    /// Capacity of each speed over the rated capacity, from the lowest.
+    pub capacity_ratios: Vec<f64>,
+    /// Coefficient of performance of each speed.
+    pub cops: Vec<f64>,
+    /// Sensible heat ratio of each speed; 1 where the table has none.
+    pub shrs: Vec<f64>,
+}
+
+/// Look a device up in OCHRE's table of multi-speed ratings, as
+/// `DynamicHVAC` does for more than one speed: by its class, its rated
+/// efficiency as the table writes it ("17.0 SEER", "8.7 HSPF") and its
+/// number of speeds.
+pub fn multispeed_ratings(
+    kind: HvacKind,
+    rated_efficiency: &str,
+    n_speeds: usize,
+) -> Result<MultispeedRatings, DwellingError> {
+    let table = include_str!("ochre_defaults/hvac_multispeed_parameters.csv");
+    let mut lines = table.lines().map(|line| line.trim_end_matches('\r'));
+    let header: Vec<&str> = lines.next().unwrap_or_default().split(',').collect();
+    let speeds = n_speeds.to_string();
+    let rows: Vec<Vec<&str>> = lines
+        .map(|line| line.split(',').collect::<Vec<_>>())
+        .filter(|row| {
+            row.len() > 2 && row[0] == kind.name() && row[1] == rated_efficiency && row[2] == speeds
+        })
+        .collect();
+    let [row] = rows.as_slice() else {
+        return Err(DwellingError::InvalidRequest(format!(
+            "Cannot find multispeed parameters for {n_speeds}-speed {rated_efficiency} {}",
+            kind.name()
+        )));
+    };
+    let column = |name: String| -> Vec<f64> {
+        (1..=n_speeds)
+            .map(|speed| {
+                header
+                    .iter()
+                    .position(|h| *h == format!("{name} {speed}"))
+                    .and_then(|c| row.get(c))
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(f64::NAN)
+            })
+            .collect()
+    };
+    Ok(MultispeedRatings {
+        capacity_ratios: column("Capacity Ratio".to_owned()),
+        cops: column("COP".to_owned()),
+        shrs: column("SHR".to_owned())
+            .into_iter()
+            .map(|shr| if shr.is_nan() { 1.0 } else { shr })
+            .collect(),
+    })
+}
+
+impl HvacSpec {
+    /// Give a device with more than one speed its capacity, EIR and SHR per
+    /// speed from OCHRE's table, as `DynamicHVAC` does: the rated capacity
+    /// times each speed's ratio, and the inverse of each speed's COP.
+    pub fn set_multispeed(
+        &mut self,
+        rated_capacity_w: f64,
+        rated_efficiency: &str,
+        n_speeds: usize,
+    ) -> Result<(), DwellingError> {
+        let ratings = multispeed_ratings(self.device, rated_efficiency, n_speeds)?;
+        self.capacity_w = ratings
+            .capacity_ratios
+            .iter()
+            .map(|ratio| rated_capacity_w * ratio)
+            .collect();
+        self.eir = ratings.cops.iter().map(|cop| 1.0 / cop).collect();
+        self.shr = Some(ratings.shrs);
+        Ok(())
+    }
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {

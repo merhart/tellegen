@@ -115,7 +115,9 @@ pub use error::DwellingError;
 pub use ev::ElectricVehicle;
 pub use event_load::EventLoad;
 pub use generator::{GasGenerator, GasGeneratorSpec, GeneratorEfficiency};
-pub use hvac::{BackupSpec, Hvac, HvacKind, HvacSpec, TwoSpeedControl};
+pub use hvac::{
+    multispeed_ratings, BackupSpec, Hvac, HvacKind, HvacSpec, MultispeedRatings, TwoSpeedControl,
+};
 pub use pv::Pv;
 pub use request::{
     BatteryEfficiency, BatterySpec, ChargingLevel, DwellingSpec, ElectricResistanceWaterHeaterSpec,

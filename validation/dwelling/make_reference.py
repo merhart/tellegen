@@ -2999,6 +2999,48 @@ def hvac_run(
     }
 
 
+def case_hvac_multispeed():
+    """Every row of OCHRE's multi-speed table, as the HVAC class it is for resolves it."""
+    resstock, _ = SAMPLE_BUILDINGS
+    env, _, properties, location, sim_args = envelope_setup(resstock, START, 15, 4, 20.0)
+    properties = copy.deepcopy(properties)
+    properties["location"] = location
+    table = load_csv("HVAC Multispeed Parameters.csv")
+    rows = []
+    with contextlib.redirect_stdout(io.StringIO()):
+        equipment = equipment_utils.update_equipment_properties(properties, **sim_args)
+        for _, row in table.iterrows():
+            name, efficiency, n_speeds = row["HVAC Name"], row["HVAC Efficiency"], int(row["Number of Speeds"])
+            if n_speeds == 1:
+                # OCHRE does not look a single-speed device up.
+                continue
+            cls = EQUIPMENT_BY_NAME[name]
+            args = dict(equipment["ASHP Heater" if cls.end_use == "HVAC Heating" else "ASHP Cooler"])
+            args.update({"Number of Speeds (-)": n_speeds, "Rated Efficiency": efficiency, "Ducts": {"DSE (-)": 1}})
+            eq = cls(name=name, envelope_model=env, **{**sim_args, **args})
+            rows.append(
+                {
+                    "name": name,
+                    "rated_efficiency": efficiency,
+                    "n_speeds": n_speeds,
+                    "rated_capacity_w": float(args["Capacity (W)"]),
+                    "capacity_w": [float(c) for c in eq.capacity_list[1:]],
+                    "eir": [float(e) for e in eq.eir_list[1:]],
+                    "shr": hvac_shr(name, cls, args),
+                }
+            )
+    return {
+        "meta": meta(
+            "hvac_multispeed",
+            "public",
+            "The capacity and EIR per speed of an OCHRE heat pump for every row of HVAC Multispeed "
+            "Parameters.csv with more than one speed, read from the device OCHRE builds, and the SHR "
+            "per speed as DynamicHVAC takes it from the table.",
+        ),
+        "rows": rows,
+    }
+
+
 def case_hvac():
     resstock, beopt = SAMPLE_BUILDINGS
     day = lambda month, day, hour=0: dt.datetime(2018, month, day, hour)
@@ -3307,6 +3349,7 @@ def case_zip_table():
 
 CASES = [
     case_coil,
+    case_hvac_multispeed,
     case_gas_generators,
     case_tankless_water_heaters,
     case_gas_water_heaters,

@@ -231,6 +231,11 @@ temperatures and net heat gains, the indoor humidity and the tank
 temperatures. Modes must be equal and values agree within 1e-10; the largest
 difference seen over five runs and 768 steps is 7e-12.
 
+The lookup of multi-speed ratings is compared for all 37 rows of OCHRE's
+table with the capacity and EIR per speed of the device OCHRE builds for the
+row, within 1e-13; pandas and Rust read a few of the table's decimals one
+rounding step apart (3e-16 seen).
+
 Heating and cooling equipment is compared in `tests/ochre_hvac.rs`: 18 runs,
 each an OCHRE device that holds the `Envelope` of a sample building as its
 sub-simulator, stepped with `update()`. The script takes the device's

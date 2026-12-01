@@ -131,3 +131,53 @@ fn heating_and_cooling_equipment_matches_ochre() {
     // An empty signal is no signal.
     assert!(Control::default().is_empty());
 }
+
+/// Every row of OCHRE's multi-speed table, looked up as `DynamicHVAC` does,
+/// gives the capacity, EIR and SHR per speed of the device OCHRE builds.
+#[test]
+fn multispeed_ratings_match_the_devices_ochre_builds() {
+    let reference = parse(include_str!("data/ochre/hvac_multispeed.json"));
+    let rows = reference["rows"].as_array().expect("rows");
+    let mut deviation = Deviation::within(1e-13);
+    for (index, row) in rows.iter().enumerate() {
+        let name = row["name"].as_str().expect("a name");
+        let efficiency = row["rated_efficiency"].as_str().expect("an efficiency");
+        let n_speeds = usize::try_from(row["n_speeds"].as_u64().expect("speeds")).expect("usize");
+        let mut spec = common::hvac_spec(&serde_json::json!({
+            "kind": name, "capacity_w": [1.0], "eir": [1.0], "shr": null,
+            "rated_auxiliary_power_w": 0.0, "minimum_capacity_w": 0.0,
+            "conditioned_space_fraction": 1.0, "duct_dse": 1.0, "duct_zone": null,
+            "basement_airflow_ratio": 0.0, "deadband_k": 1.0, "deadband_offset": 0.2,
+            "use_ideal_capacity": true, "minimum_on_time_min": 0.0, "minimum_off_time_min": 0.0,
+            "two_speed_control": null, "minimum_low_time_min": 5.0, "minimum_high_time_min": 5.0,
+            "startup_capacity_degradation": 0.0, "disable_biquadratics": false,
+            "disable_part_load_factor": false, "backup": null
+        }));
+        spec.set_multispeed(
+            row["rated_capacity_w"].as_f64().expect("a capacity"),
+            efficiency,
+            n_speeds,
+        )
+        .unwrap_or_else(|e| panic!("{name} {efficiency}: {e}"));
+        let what = format!("{name} {efficiency}");
+        let compare = |deviation: &mut Deviation, here: &[f64], key: &str| {
+            let expected = common::numbers(&row[key]);
+            assert_eq!(here.len(), expected.len(), "{what} {key}");
+            for (here, expected) in here.iter().zip(&expected) {
+                deviation.check(*here, *expected, key, index);
+            }
+        };
+        compare(&mut deviation, &spec.capacity_w, "capacity_w");
+        compare(&mut deviation, &spec.eir, "eir");
+        compare(&mut deviation, spec.shr.as_deref().expect("SHRs"), "shr");
+    }
+    assert!(rows.len() > 30, "{} rows", rows.len());
+    // A device the table does not hold is refused, as OCHRE refuses it.
+    let missing = tellegen_dwelling::multispeed_ratings(
+        tellegen_dwelling::HvacKind::AirConditioner,
+        "17.0 SEER",
+        2,
+    );
+    assert!(missing.is_err());
+    deviation.report("multi-speed ratings");
+}
