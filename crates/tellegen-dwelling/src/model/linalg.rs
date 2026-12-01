@@ -16,6 +16,32 @@ pub(crate) fn is_positive(value: f64) -> bool {
     value.partial_cmp(&0.0) == Some(Ordering::Greater)
 }
 
+/// The sum of `values` in the order NumPy's `sum` adds them: eight running
+/// sums over blocks of up to 128 values, halves above that. OCHRE's totals
+/// are NumPy sums, and where a small difference of large totals matters, the
+/// order of addition does.
+pub(crate) fn pairwise_sum(values: &[f64]) -> f64 {
+    let n = values.len();
+    if n < 8 {
+        return values.iter().fold(0.0, |sum, v| sum + v);
+    }
+    if n <= 128 {
+        let mut r = [0.0; 8];
+        r.copy_from_slice(&values[..8]);
+        let blocks = n - n % 8;
+        for chunk in values[8..blocks].chunks_exact(8) {
+            for (sum, v) in r.iter_mut().zip(chunk) {
+                *sum += v;
+            }
+        }
+        let sum = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        return values[blocks..].iter().fold(sum, |sum, v| sum + v);
+    }
+    let half = n / 2;
+    let half = half - half % 8;
+    pairwise_sum(&values[..half]) + pairwise_sum(&values[half..])
+}
+
 /// A dense matrix in row-major order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Matrix {
@@ -370,6 +396,27 @@ mod tests {
         for (x, y) in a.data.iter().zip(&b.data) {
             assert!((x - y).abs() <= tolerance * y.abs().max(1.0), "{x} vs {y}");
         }
+    }
+
+    #[test]
+    fn pairwise_sum_adds_every_value_once() {
+        for n in 0..300_u32 {
+            let values: Vec<f64> = (1..=n).map(f64::from).collect();
+            assert_eq!(
+                pairwise_sum(&values),
+                f64::from(n * (n + 1) / 2),
+                "{n} values"
+            );
+        }
+    }
+
+    #[test]
+    fn pairwise_sum_adds_in_numpy_order() {
+        // Added one after another, each 1 is lost against 1e16.
+        let mut values = vec![1.0; 9];
+        values[0] = 1e16;
+        assert_eq!(values.iter().sum::<f64>(), 1e16);
+        assert_eq!(pairwise_sum(&values), 1.0000000000000008e16);
     }
 
     #[test]

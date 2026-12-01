@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use serde_json::Value;
+use tellegen_dwelling::envelope::BoundarySpec;
 use tellegen_dwelling::{Control, ZipChoice, ZipModel};
 
 /// Agreement required between this crate and OCHRE, relative to the larger of
@@ -221,4 +222,37 @@ pub fn control(value: &Value) -> Option<Control> {
             }
         }),
     })
+}
+
+/// A boundary from OCHRE's property names, as `get_boundary_rc_values`
+/// resolved it.
+pub fn boundary_spec(boundary: &Value) -> BoundarySpec {
+    let properties = &boundary["properties"];
+    let number = |key: &str| properties.get(key).and_then(Value::as_f64);
+    let list = |key: &str| properties.get(key).map(numbers);
+    let text = |key: &str| properties[key].as_str().expect("a label").to_owned();
+    BoundarySpec {
+        name: boundary["name"].as_str().expect("a name").to_owned(),
+        label: text("Boundary Label"),
+        area_m2: list("Area (m^2)").expect("areas"),
+        exterior_zone_label: text("Exterior Zone Label"),
+        interior_zone_label: text("Interior Zone Label"),
+        resistances: list("Resistances").unwrap_or_default(),
+        capacitances: list("Capacitances").unwrap_or_default(),
+        u_factor: number("U Factor (W/m^2-K)"),
+        shgc: number("SHGC (-)"),
+        shading_fraction: number("Shading Fraction (-)"),
+        exterior_emissivity: number("Exterior Emissivity (-)"),
+        interior_emissivity: number("Interior Emissivity (-)"),
+        exterior_solar_absorptivity: number("Exterior Solar Absorptivity (-)"),
+        interior_solar_absorptivity: number("Interior Solar Absorptivity (-)"),
+        exterior_film_resistance: number("Exterior Film Resistance (m^2-K/W)"),
+        interior_film_resistance: number("Interior Film Resistance (m^2-K/W)"),
+        tilt_deg: number("Tilt (deg)"),
+        azimuth_deg: list("Azimuth (deg)"),
+        radiant_barrier: properties
+            .get("Radiant Barrier")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    }
 }

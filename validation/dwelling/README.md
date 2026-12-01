@@ -45,7 +45,7 @@ Each reference file names one of these in `meta.drive`.
   schedule, so its ZIP equations run at a voltage other than 1 only this way.
 - `dwelling_harness`: the unmodified `Dwelling.update` on a Dwelling built
   without `Dwelling.__init__`, holding scheduled loads and no envelope. A
-  complete OCHRE Dwelling replaces it once the envelope is translated.
+  complete OCHRE Dwelling replaces it once HVAC is translated.
 
 For the RC models the script also writes exact discrete matrices, computed
 with mpmath at 60 digits from OCHRE's continuous matrices. mpmath is not an
@@ -80,12 +80,18 @@ OCHRE dependency; it is in `requirements.lock` for this purpose only.
   uses a gas schedule to find its runs but sets only electric power, so a gas
   dryer or range shows no gas use. `event_loads.json`, run `dryer_with_gas`,
   records it.
+- **Open windows are a tenth of their size.** `Zone.create_surfaces` keeps
+  the open window area in m^2, and `Zone.update_infiltration` converts it to
+  cm^2 as if it were in ft^2, the unit of the ResStock code it follows. The
+  area for natural ventilation is therefore 10.76 times smaller than the
+  windows give. `envelope.json` records it in its summer runs.
 - **`Equipment.run_zip` uses the coefficients crosswise.** Real power is scaled
   with `Zq, Iq, Pq` and reactive power with `Zp, Ip, Pp`.
   `scheduled_injected_voltage.json` records it.
 
-The crate reproduces both by default and offers each the other way as an
-option; see `docs/src/dwelling.md`.
+The lost digits aside, the crate reproduces each of these by default. For the
+first and the last it offers the other way as an option; see
+`docs/src/dwelling.md`.
 
 ## Agreement
 
@@ -134,6 +140,21 @@ both setpoints must agree within 1e-12; the largest difference seen is 2e-16.
 The event-based appliances are compared in `tests/ochre_event_load.rs`; OCHRE
 reads their runs from the power schedule, as its dwelling does, and samples
 nothing. Power must agree within 1e-13; the largest difference seen is 2e-16.
+
+The envelope is compared in `tests/ochre_envelope.rs` (each boundary as OCHRE
+builds it, within 1e-13) and `tests/ochre_envelope_model.rs`: OCHRE's
+`Envelope` for its two sample buildings in Denver weather, without equipment
+or HVAC, in five runs from one minute to one hour per step. The initial
+indoor temperature is given as `initial_temp_setpoint`, so OCHRE draws
+nothing at random. Zone temperatures, heat gains, air flows and the indoor
+humidity at every step, and all states, inputs and surface values at sampled
+steps, must agree within 1e-10, heat relative to 1 kW. The largest
+differences seen are 4e-12 and 4e-11. OCHRE's totals over a zone's surfaces
+are NumPy sums, which add in eight interleaved partial sums; the crate adds
+in the same order.
+
+To write only some files, name their cases after the folder, for example
+`... tests/data/ochre envelope envelope_boundaries`.
 
 OCHRE's equivalent battery model (`save_ebm_results`) is recorded at every
 step of the water heater, battery and vehicle runs and of the dwelling with a

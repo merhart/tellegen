@@ -33,9 +33,9 @@
 //! self-consumption, state of charge limits and capacity fade, the electric
 //! vehicle that charges during parking events the caller gives, the PV
 //! system behind its inverter, with its power given, and the appliances
-//! that run in events read from their schedule. Of the building envelope
-//! the boundaries are translated ([`envelope`]); its zones and heat balance,
-//! and with them HVAC, are not.
+//! that run in events read from their schedule. The building envelope
+//! ([`envelope`]) is translated and runs by itself, free-floating; HVAC is
+//! not, and until it is a dwelling does not hold an envelope.
 //!
 //! # For a controller
 //!

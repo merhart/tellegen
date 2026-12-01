@@ -5,44 +5,13 @@
 
 mod common;
 
-use common::{numbers, parse, Deviation};
+use common::{boundary_spec, numbers, parse, Deviation};
 use serde_json::Value;
-use tellegen_dwelling::envelope::{Boundary, BoundarySpec, Location, Surface};
+use tellegen_dwelling::envelope::{Boundary, Location, Surface};
 
 /// Agreement required, relative to the larger of 1 and the reference. The
 /// values are sums, quotients and a few powers of the properties.
 const TOLERANCE: f64 = 1e-13;
-
-fn spec(boundary: &Value) -> BoundarySpec {
-    let properties = &boundary["properties"];
-    let number = |key: &str| properties.get(key).and_then(Value::as_f64);
-    let list = |key: &str| properties.get(key).map(numbers);
-    let text = |key: &str| properties[key].as_str().expect("a label").to_owned();
-    BoundarySpec {
-        name: boundary["name"].as_str().expect("a name").to_owned(),
-        label: text("Boundary Label"),
-        area_m2: list("Area (m^2)").expect("areas"),
-        exterior_zone_label: text("Exterior Zone Label"),
-        interior_zone_label: text("Interior Zone Label"),
-        resistances: list("Resistances").unwrap_or_default(),
-        capacitances: list("Capacitances").unwrap_or_default(),
-        u_factor: number("U Factor (W/m^2-K)"),
-        shgc: number("SHGC (-)"),
-        shading_fraction: number("Shading Fraction (-)"),
-        exterior_emissivity: number("Exterior Emissivity (-)"),
-        interior_emissivity: number("Interior Emissivity (-)"),
-        exterior_solar_absorptivity: number("Exterior Solar Absorptivity (-)"),
-        interior_solar_absorptivity: number("Interior Solar Absorptivity (-)"),
-        exterior_film_resistance: number("Exterior Film Resistance (m^2-K/W)"),
-        interior_film_resistance: number("Interior Film Resistance (m^2-K/W)"),
-        tilt_deg: number("Tilt (deg)"),
-        azimuth_deg: list("Azimuth (deg)"),
-        radiant_barrier: properties
-            .get("Radiant Barrier")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-    }
-}
 
 fn compare_surface(surface: &Surface, expected: &Value, deviation: &mut Deviation, what: &str) {
     assert_eq!(surface.zone_label, expected["zone_label"], "{what} zone");
@@ -143,7 +112,7 @@ fn boundaries_of_the_sample_buildings_match_ochre() {
         let mut deviation = Deviation::within(TOLERANCE);
         let boundaries = building["boundaries"].as_array().expect("boundaries");
         for boundary in boundaries {
-            let spec = spec(boundary);
+            let spec = boundary_spec(boundary);
             for (linear, key) in [(false, "full"), (true, "linear_exterior_radiation")] {
                 let here =
                     Boundary::new(&spec, &location, step_s, linear).expect("the boundary builds");

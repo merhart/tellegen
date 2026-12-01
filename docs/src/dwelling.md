@@ -28,6 +28,7 @@ Translated so far:
 | `StratifiedWaterModel`, `OneNodeWaterModel`, `TwoNodeWaterModel` | `model::StratifiedWaterModel` |
 | `HumidityModel`, and the PsychroLib functions it calls | `model::HumidityModel`, `model::psychro` |
 | `Boundary`, `BoundarySurface` and their helpers in `utils/envelope.py` | `envelope::Boundary` |
+| `Zone`, `Envelope` | `envelope::Zone`, `envelope::Envelope` |
 | `WaterHeater`, `ElectricResistanceWaterHeater`, `HeatPumpWaterHeater` | `WaterHeater` |
 | `Generator`, `Battery` | `Battery` |
 | `EventBasedLoad`, `ElectricVehicle` with a given `event_schedule` | `ElectricVehicle` |
@@ -36,8 +37,10 @@ Translated so far:
 
 OCHRE samples a vehicle's parking events from charging data; here the caller
 gives them, and that sampling is not translated. Gas and tankless water heaters, gas
-generators, the building envelope and HVAC are not translated yet. Neither is
-duty cycle control of a water heater from outside.
+generators and HVAC are not translated yet. Neither is duty cycle control of
+a water heater from outside. The building envelope is translated and runs by
+itself; a dwelling does not hold one until HVAC is translated, because OCHRE
+ties the two together.
 
 ## Describe a dwelling
 
@@ -197,7 +200,7 @@ gives no reactive power; `{"custom": {...}}` states the seven values.
   grid: the dwelling switches its electric devices off, and gas-fired devices
   keep running.
 - `indoor_temperature_c`: the air around the water heater. An OCHRE dwelling
-  takes it from its envelope; until the envelope is translated the host
+  takes it from its envelope; until a dwelling holds its envelope the host
   gives it here, or leaves it out and the schedule column
   `Zone Temperature (C)` is used.
 - `control`: signals by device name or by end-use name (`Water Heating`,
@@ -398,17 +401,29 @@ times and a dead grid. Power agrees within 1e-13 (2e-16 seen).
 The psychrometric functions are compared with PsychroLib at 132 states of
 air, from 20 degrees of frost to 45 degrees C, dry to saturated, at two
 pressures (2e-16 seen), and the zone humidity model along three runs that
-include saturated and completely dried air (7e-15 seen). No device uses the
-humidity model yet; it belongs to the envelope.
+include saturated and completely dried air (7e-15 seen). The envelope uses
+it for the air of the living space.
 
-The envelope has begun with its boundaries. Each wall, roof, floor, window
+The envelope is compared in two parts. Each wall, roof, floor, window
 and piece of furniture of OCHRE's two sample buildings, 27 in all, is built
 from the properties OCHRE resolves for it and compared with OCHRE's own
 boundary object: nodes, capacitances, resistances with their film
 resistances, and every property of both surfaces, at two time steps, with and
-without the linear stand-in for exterior radiation (4e-16 seen). The zones,
-infiltration, radiation and the envelope's time step are not translated yet,
-so no dwelling has a building around it.
+without the linear stand-in for exterior radiation (4e-16 seen).
+
+The envelope as a whole runs free-floating, without equipment or HVAC, for
+both sample buildings in OCHRE's Denver weather: a winter morning at one
+minute, three summer days at 15 minutes with the windows opening and the
+energy through each surface kept as a state, two winter days with unbalanced
+ventilation and exterior radiation as a resistance, two summer days at ten
+minutes, and four spring days at one hour, where the limit on infiltration
+binds. Zone temperatures, net heat gains, air flows and the indoor humidity
+are compared at every step, and every state, input, surface temperature and
+long-wave gain at sampled steps: 36,700 values, within 1e-10 (4e-12 seen for
+temperatures, 4e-11 of a kW for heat). The indoor temperature at the start
+is given; OCHRE would otherwise draw it at random. Interior radiation as a
+resistance, infiltration as a resistance and model reduction are not
+translated.
 
 The storage view of the water heater, the vehicle and the battery is compared
 with OCHRE's equivalent battery model at every step of all those runs and in
@@ -422,5 +437,5 @@ Three kinds of reference run exist, and each file names its own: OCHRE's
 public update call; a device run with the voltage written into its schedule,
 the only way to reach OCHRE's ZIP equations at a voltage other than 1; and
 OCHRE's `Dwelling` update methods on a dwelling built without an envelope,
-which a complete OCHRE dwelling replaces once the envelope is translated.
+which a complete OCHRE dwelling replaces once HVAC is translated.
 `validation/dwelling/README.md` describes how to write the files again.

@@ -54,7 +54,7 @@ from ochre.Equipment import (
 import psychrolib
 from ochre.Models import OneNodeWaterModel, RCModel, StratifiedWaterModel, TwoNodeWaterModel
 from ochre.Models.Humidity import HumidityModel
-from ochre.Models.Envelope import Boundary
+from ochre.Models.Envelope import Boundary, Envelope
 from ochre.utils import default_input_path, load_csv, load_hpxml, load_schedule
 import ochre.utils.envelope as envelope_utils
 
@@ -2117,11 +2117,11 @@ BOUNDARY_KEYS = [
 ]
 
 
-def sample_building(hpxml, schedule_file, time_res, duration):
+def sample_building(hpxml, schedule_file, time_res, duration, start=START):
     """OCHRE's properties, schedule and location for one of its sample buildings."""
     folder = os.path.join(default_input_path, "Input Files")
     house_args = dict(
-        start_time=START,
+        start_time=start,
         time_res=time_res,
         duration=duration,
         hpxml_file=os.path.join(folder, hpxml),
@@ -2219,6 +2219,182 @@ def case_envelope_boundaries():
     }
 
 
+ZONE_KEYS = [
+    "Volume (m^3)",
+    "Thermal Mass Multiplier",
+    "Infiltration Method",
+    "inf_n_i",
+    "inf_sft",
+    "inf_c",
+    "inf_Cs",
+    "inf_Cw",
+    "ELA (cm^2)",
+    "ELA stack coefficient (L/s/cm^4/K)",
+    "ELA wind coefficient (L/s/cm^4/(m/s))",
+    "Air Changes (1/hour)",
+    "Balanced Ventilation",
+    "Sensible Recovery Efficiency (-)",
+    "Latent Recovery Efficiency (-)",
+]
+OCCUPANCY_KEYS = [
+    "Gain per Occupant (W)",
+    "Convective Gain Fraction (-)",
+    "Radiative Gain Fraction (-)",
+    "Latent Gain Fraction (-)",
+]
+LOCATION_KEYS = [
+    "Average Wind Speed (m/s)",
+    "Average Ambient Temperature (C)",
+    "Average Ground Temperature (C)",
+]
+
+
+def envelope_run(
+    name, building, start, minutes, steps, indoor, description,
+    external="full", internal="full", component_loads=False, full_every=10,
+):
+    """Step OCHRE's `Envelope` for one sample building, without equipment.
+
+    The indoor temperature at the start is given, so OCHRE draws no random
+    one. Zone values are recorded at every step; all states, inputs and
+    surface values at the first steps and every `full_every`-th after.
+    """
+    _, hpxml, schedule_file = building
+    time_res = dt.timedelta(minutes=minutes)
+    duration = time_res * steps
+    properties, schedule, location = sample_building(hpxml, schedule_file, time_res, duration, start)
+    with contextlib.redirect_stdout(io.StringIO()):
+        resolved = envelope_utils.get_boundary_rc_values(
+            copy.deepcopy(properties["boundaries"]), time_res=time_res
+        )
+        env = Envelope(
+            **copy.deepcopy(properties),
+            location=location,
+            start_time=start,
+            time_res=time_res,
+            duration=duration,
+            schedule=schedule,
+            initial_schedule=schedule.loc[start].to_dict(),
+            initial_temp_setpoint=indoor,
+            external_radiation_method=external,
+            internal_radiation_method=internal,
+            verbosity=7 if component_loads else 3,
+            save_results=False,
+        )
+    zones = list(env.zones.values())
+    surfaces = []
+    for bd in env.boundaries:
+        surfaces.append(bd.ext_surface)
+        if bd.ext_zone_label != bd.int_zone_label:
+            surfaces.append(bd.int_surface)
+    number = lambda value: None if value is None else float(value)
+    every = {
+        key: []
+        for key in [
+            "zone_temperature", "net_sensible_gain", "inf_flow", "inf_heat", "humidity_ratio",
+            "relative_humidity", "forced_vent_flow", "forced_vent_heat", "nat_vent_flow", "nat_vent_heat",
+        ]
+    }
+    full = {key: [] for key in ["states", "inputs", "surface_temperature", "surface_lwr_gain", "radiation_to_zone"]}
+    full_steps = []
+    initial_states = [float(x) for x in env.states]
+    indoor_zone = env.indoor_zone
+    with contextlib.redirect_stdout(io.StringIO()):
+        for i in range(steps):
+            env.update()
+            every["zone_temperature"].append([float(z.temperature) for z in zones])
+            every["net_sensible_gain"].append([float(env.inputs[z.h_idx]) for z in zones])
+            every["inf_flow"].append([float(z.inf_flow) for z in zones])
+            every["inf_heat"].append([float(z.inf_heat) for z in zones])
+            every["humidity_ratio"].append(float(indoor_zone.humidity.w))
+            every["relative_humidity"].append(float(indoor_zone.humidity.rh))
+            every["forced_vent_flow"].append(float(indoor_zone.forced_vent_flow))
+            every["forced_vent_heat"].append(float(indoor_zone.forced_vent_heat))
+            every["nat_vent_flow"].append(float(indoor_zone.nat_vent_flow))
+            every["nat_vent_heat"].append(float(indoor_zone.nat_vent_heat))
+            if i < 3 or i % full_every == 0 or i == steps - 1:
+                full_steps.append(i)
+                full["states"].append([float(x) for x in env.states])
+                full["inputs"].append([float(x) for x in env.inputs])
+                full["surface_temperature"].append([number(s.temperature) for s in surfaces])
+                full["surface_lwr_gain"].append([float(s.lwr_gain) for s in surfaces])
+                full["radiation_to_zone"].append([float(s.radiation_to_zone) for s in surfaces])
+    return {
+        "name": name,
+        "description": description,
+        "step_s": minutes * 60,
+        "steps": steps,
+        "initial_indoor_temperature_c": float(indoor),
+        "external_radiation": external,
+        "internal_radiation": internal,
+        "component_loads": component_loads,
+        "location": {key: float(location[key]) for key in LOCATION_KEYS},
+        "occupancy": {key: properties["occupancy"][key] for key in OCCUPANCY_KEYS if key in properties["occupancy"]},
+        "zones": {
+            zone_name: {key: zone[key] for key in ZONE_KEYS if key in zone}
+            for zone_name, zone in properties["zones"].items()
+        },
+        "boundaries": [
+            {"name": bd_name, "properties": {key: bd[key] for key in BOUNDARY_KEYS if key in bd}}
+            for bd_name, bd in resolved.items()
+        ],
+        "schedule": {
+            column: [float(x) for x in env.schedule[column].iloc[:steps]] for column in env.schedule.columns
+        },
+        "zone_names": [zone.name for zone in zones],
+        "state_names": list(env.state_names),
+        "input_names": list(env.input_names),
+        "initial_states": initial_states,
+        "every": every,
+        "full_steps": full_steps,
+        "full": full,
+    }
+
+
+def case_envelope():
+    resstock, beopt = SAMPLE_BUILDINGS
+    day = lambda month, day, hour=0: dt.datetime(2018, month, day, hour)
+    return {
+        "meta": meta(
+            "envelope",
+            "public",
+            "OCHRE's Envelope for its sample buildings in Denver weather, free-floating: no equipment "
+            "and no HVAC. Each step is one Envelope.update(). The indoor temperature at the start is "
+            "given as initial_temp_setpoint, so nothing is drawn at random.",
+        ),
+        "runs": [
+            envelope_run(
+                "resstock_winter_1min", resstock, day(1, 1, 6), 1, 300, 20.0,
+                "A winter morning from before sunrise at one minute: four zones, three infiltration methods.",
+                full_every=20,
+            ),
+            envelope_run(
+                "resstock_summer_15min_component_loads", resstock, day(7, 10), 15, 288, 25.0,
+                "Three summer days with windows opening, and the energy through each surface of the "
+                "living space kept as a state (verbosity 7).",
+                component_loads=True, full_every=12,
+            ),
+            envelope_run(
+                "beopt_winter_15min_linear_exterior", beopt, day(1, 1), 15, 192, 20.0,
+                "Two winter days with unbalanced ventilation, exterior radiation as a resistance and "
+                "no interior radiation.",
+                external="linear", internal="none", full_every=12,
+            ),
+            envelope_run(
+                "beopt_summer_10min", beopt, day(7, 10), 10, 288, 25.0,
+                "Two summer days at ten minutes with unbalanced ventilation and open windows.",
+                full_every=12,
+            ),
+            envelope_run(
+                "resstock_spring_60min_no_exterior_radiation", resstock, day(4, 1), 60, 96, 21.0,
+                "Four spring days at one hour, where the infiltration limit binds, without exterior "
+                "long-wave radiation.",
+                external="none", full_every=8,
+            ),
+        ],
+    }
+
+
 def case_zip_table():
     return {
         "meta": meta(
@@ -2231,6 +2407,7 @@ def case_zip_table():
 
 
 CASES = [
+    case_envelope,
     case_envelope_boundaries,
     case_humidity,
     case_rc_models,
@@ -2258,7 +2435,11 @@ CASES = [
 def main():
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
+    # Further arguments name the cases to write; without any, all are written.
+    only = set(sys.argv[2:])
     for case in CASES:
+        if only and case.__name__.removeprefix("case_") not in only:
+            continue
         data = case()
         path = out / f"{data['meta']['case']}.json"
         # Sorted keys: OCHRE holds its end uses in a set, so result columns

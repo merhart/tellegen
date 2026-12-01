@@ -8,7 +8,7 @@ use crate::error::DwellingError;
 use crate::model::psychro;
 
 /// Heat of vaporization of water in kJ/kg.
-const H_VAP: f64 = 2454.0;
+pub const H_VAP: f64 = 2454.0;
 /// OCHRE's `humidity_cap_mult`: the moisture capacity of a zone and what is
 /// in it, in multiples of that of its air.
 const HUMIDITY_CAP_MULT: f64 = 15.0;
@@ -21,6 +21,9 @@ pub struct HumidityModel {
     pressure_pa: f64,
     /// Latent heat gains in W, set for a time step before `update`.
     pub latent_gains_w: f64,
+    /// OCHRE's `latent_gains_init`: the gains an envelope collects for a
+    /// step before the equipment's are added.
+    pub latent_gains_init_w: f64,
     w: f64,
     rh: f64,
     density: f64,
@@ -44,6 +47,7 @@ impl HumidityModel {
             volume_m3,
             pressure_pa,
             latent_gains_w: 0.0,
+            latent_gains_init_w: 0.0,
             w,
             rh: psychro::rel_hum_from_hum_ratio(t_zone_c, w, pressure_pa)?,
             density: psychro::moist_air_density(t_zone_c, w, pressure_pa)?,

@@ -336,6 +336,18 @@ impl RcModel {
         let from_inputs = dot(model.b.row(state), model.inputs_init());
         1.0 / factor * (desired - from_states - from_inputs)
     }
+
+    /// `RCModel.solve_for_input` as OCHRE computes it for an output: the
+    /// change of one input that brings state `state` to `desired` at the end
+    /// of the step. It differs from [`RcModel::solve_for_inputs`] only in
+    /// the order of its sums.
+    pub fn solve_for_input_as_output(&self, state: usize, input: usize, desired: f64) -> f64 {
+        let model = &self.model;
+        let dot = |row: &[f64], v: &[f64]| row.iter().zip(v).map(|(a, b)| a * b).sum::<f64>();
+        let current =
+            dot(model.a.row(state), model.states()) + dot(model.b.row(state), model.inputs_init());
+        1.0 / model.b[(state, input)] * (desired - current)
+    }
 }
 
 #[cfg(test)]

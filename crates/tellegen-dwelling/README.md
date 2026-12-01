@@ -45,16 +45,17 @@ Translated so far:
   the three inverter priorities. In a dwelling a battery sees its power.
 - event-based appliances (washer, dryer, dishwasher, range): runs read from
   the power schedule, each at its mean power, with a delay signal.
-- the humidity of a zone's air and the psychrometric functions behind it,
-  for the envelope to come.
-- the envelope's boundaries: walls, roofs, floors, windows and furniture as
-  RC chains with film resistances and surface properties. The zones and the
-  envelope's heat balance are not translated yet.
+- the humidity of a zone's air and the psychrometric functions behind it.
+- the building envelope: walls, roofs, floors, windows and furniture as RC
+  chains between the zones (living space, attic, garage, foundation), solar
+  gains, long-wave radiation outdoors and between the surfaces of a zone,
+  infiltration, forced and natural ventilation, and the indoor humidity. It
+  runs by itself, free-floating; a dwelling holds it once HVAC is translated.
 - the equivalent battery model: every device that stores energy also
   reports itself as a battery (energy, range, maximum power, efficiency,
   baseline power), so a controller can treat them alike.
 
-Not translated yet: OCHRE's sampling of vehicle parking events, the conversion of weather into PV power, gas water heaters, duty cycle control, PV, gas generators, the envelope and HVAC.
+Not translated yet: OCHRE's sampling of vehicle parking events, the conversion of weather into PV power, gas water heaters, duty cycle control, gas generators and HVAC.
 
 ```rust
 use tellegen_dwelling::{Dwelling, DwellingSpec, ScheduleTable, StepInputs};
