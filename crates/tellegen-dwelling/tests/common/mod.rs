@@ -121,7 +121,7 @@ pub fn zip_choice(value: &Value) -> ZipChoice {
 
 /// One of OCHRE's control dictionaries; `null` and `{}` are both no signal.
 pub fn control(value: &Value) -> Option<Control> {
-    const KEYS: [&str; 12] = [
+    const KEYS: [&str; 14] = [
         "Load Fraction",
         "P Setpoint",
         "Gas Setpoint",
@@ -134,6 +134,8 @@ pub fn control(value: &Value) -> Option<Control> {
         "Self Consumption Mode",
         "Max Import Limit",
         "Max Export Limit",
+        "SOC Rate",
+        "Delay",
     ];
     let map = value.as_object()?;
     // A key with `null` is one OCHRE reads as absent.
@@ -154,5 +156,11 @@ pub fn control(value: &Value) -> Option<Control> {
         self_consumption_mode: map.get("Self Consumption Mode").and_then(Value::as_bool),
         max_import_limit_kw: field("Max Import Limit"),
         max_export_limit_kw: field("Max Export Limit"),
+        soc_rate_per_hour: field("SOC Rate"),
+        // OCHRE takes `True` for one time step, or a number of them.
+        delay_steps: map.get("Delay").and_then(|delay| match delay {
+            Value::Bool(delay) => Some(u32::from(*delay)),
+            other => other.as_u64().map(|n| u32::try_from(n).expect("u32")),
+        }),
     })
 }

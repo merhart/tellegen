@@ -6,7 +6,9 @@
 //! dwelling draws, so a power flow can use it as a load that changes with
 //! time and a controller can steer it.
 //!
-//! The library has no clock, no filesystem access and no randomness: the same
+//! The library has no clock, no filesystem access and no randomness. Where
+//! OCHRE samples, as for a vehicle's parking events, the caller gives the
+//! outcome. The same
 //! description and schedule table give the same result on one build and
 //! platform. Native and WebAssembly values can differ in the last bits, since
 //! the platform math libraries round `acos` and `tan` differently.
@@ -27,8 +29,9 @@
 //! state-space and RC network models ([`model`]) that battery temperature
 //! and the envelope are built from, the stratified water tank
 //! ([`model::StratifiedWaterModel`]), the electric resistance water heater
-//! with its thermostat and ideal-capacity control, and the battery with
-//! self-consumption, state of charge limits and capacity fade.
+//! with its thermostat and ideal-capacity control, the battery with
+//! self-consumption, state of charge limits and capacity fade, and the
+//! electric vehicle that charges during parking events the caller gives.
 //!
 //! # Where the default follows OCHRE and where you can leave it
 //!
@@ -77,6 +80,7 @@ pub mod battery;
 pub mod dwelling;
 pub mod equipment;
 pub mod error;
+pub mod ev;
 pub mod model;
 pub mod request;
 pub mod schedule;
@@ -88,9 +92,11 @@ pub use battery::Battery;
 pub use dwelling::{Device, Dwelling, StepInputs, StepResult, Warning};
 pub use equipment::{Control, EndUse, EquipmentResult};
 pub use error::DwellingError;
+pub use ev::ElectricVehicle;
 pub use request::{
-    BatteryEfficiency, BatterySpec, DwellingSpec, ElectricResistanceWaterHeaterSpec, EquipmentSpec,
-    ModelOptions, ScheduledLoadSpec, TimeGrid, VoltageInput, WaterTankSpec, ZipChoice,
+    BatteryEfficiency, BatterySpec, ChargingLevel, DwellingSpec, ElectricResistanceWaterHeaterSpec,
+    ElectricVehicleSpec, EquipmentSpec, ModelOptions, ParkingEvent, ScheduledLoadSpec, TimeGrid,
+    VehicleType, VoltageInput, WaterTankSpec, ZipChoice,
 };
 pub use schedule::ScheduleTable;
 pub use scheduled::ScheduledLoad;

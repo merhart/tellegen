@@ -380,7 +380,9 @@ fn a_dwelling_with_a_water_heater_matches_ochre() {
                         deviation.check(tank.temperatures()[i], *t, "tank temperature", step);
                     }
                 }
-                Device::Battery(_) => unreachable!("this dwelling has no battery"),
+                Device::Battery(_) | Device::ElectricVehicle(_) => {
+                    unreachable!("this dwelling has neither")
+                }
                 Device::Scheduled(load) => {
                     let rows = &reference["outputs"]["loads"][load.name()];
                     let expected = rows["electric_kw"][step].as_f64().expect("power");

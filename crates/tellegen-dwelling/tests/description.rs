@@ -109,3 +109,34 @@ fn a_battery_in_self_consumption_brings_the_meter_to_zero() {
         assert!((step.end_use_electric_kw(EndUse::Battery) + load_kw).abs() < 1e-12);
     }
 }
+
+#[test]
+fn an_electric_vehicle_charges_between_its_arrival_and_departure() {
+    let spec = DwellingSpec::from_json(
+        r#"{
+            "time": { "step_s": 900, "steps": 8 },
+            "equipment": [{
+                "kind": "electric_vehicle",
+                "vehicle_type": "bev",
+                "charging_level": "level2",
+                "capacity_kwh": 60,
+                "events": [{ "start_s": 1800, "end_s": 5400, "start_soc": 0.45 }]
+            }]
+        }"#,
+    )
+    .expect("a description");
+    let mut dwelling = Dwelling::new(&spec, &ScheduleTable::new()).expect("a dwelling");
+    let power: Vec<f64> = (0..8)
+        .map(|_| {
+            dwelling
+                .step(&StepInputs::default())
+                .expect("a step")
+                .power_w()
+        })
+        .collect();
+    // 60 kWh at 325 Wh per mile is 185 miles: an 11.5 kW charger.
+    assert_eq!(
+        power,
+        [0.0, 0.0, 11500.0, 11500.0, 11500.0, 11500.0, 0.0, 0.0]
+    );
+}

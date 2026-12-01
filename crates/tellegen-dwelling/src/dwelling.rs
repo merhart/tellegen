@@ -13,6 +13,7 @@ use serde::Serialize;
 use crate::battery::Battery;
 use crate::equipment::{Control, EndUse, EquipmentResult};
 use crate::error::DwellingError;
+use crate::ev::ElectricVehicle;
 use crate::request::{DwellingSpec, EquipmentSpec, ModelOptions, TimeGrid, VoltageInput};
 use crate::schedule::ScheduleTable;
 use crate::scheduled::ScheduledLoad;
@@ -27,6 +28,7 @@ pub enum Device {
     Scheduled(Box<ScheduledLoad>),
     ElectricResistanceWaterHeater(Box<ElectricResistanceWaterHeater>),
     Battery(Box<Battery>),
+    ElectricVehicle(Box<ElectricVehicle>),
 }
 
 impl Device {
@@ -45,6 +47,8 @@ impl Device {
             }
             EquipmentSpec::Battery(spec) => Battery::new(spec, time, schedule, options)
                 .map(|battery| Device::Battery(Box::new(battery))),
+            EquipmentSpec::ElectricVehicle(spec) => ElectricVehicle::new(spec, time, options)
+                .map(|vehicle| Device::ElectricVehicle(Box::new(vehicle))),
         }
     }
 
@@ -53,6 +57,7 @@ impl Device {
             Device::Scheduled(d) => d.name(),
             Device::ElectricResistanceWaterHeater(d) => d.name(),
             Device::Battery(d) => d.name(),
+            Device::ElectricVehicle(d) => d.name(),
         }
     }
 
@@ -61,20 +66,25 @@ impl Device {
             Device::Scheduled(d) => d.end_use(),
             Device::ElectricResistanceWaterHeater(_) => EndUse::WaterHeating,
             Device::Battery(_) => EndUse::Battery,
+            Device::ElectricVehicle(_) => EndUse::Ev,
         }
     }
 
     pub fn is_electric(&self) -> bool {
         match self {
             Device::Scheduled(d) => d.is_electric(),
-            Device::ElectricResistanceWaterHeater(_) | Device::Battery(_) => true,
+            Device::ElectricResistanceWaterHeater(_)
+            | Device::Battery(_)
+            | Device::ElectricVehicle(_) => true,
         }
     }
 
     pub fn is_gas(&self) -> bool {
         match self {
             Device::Scheduled(d) => d.is_gas(),
-            Device::ElectricResistanceWaterHeater(_) | Device::Battery(_) => false,
+            Device::ElectricResistanceWaterHeater(_)
+            | Device::Battery(_)
+            | Device::ElectricVehicle(_) => false,
         }
     }
 
@@ -84,6 +94,7 @@ impl Device {
             Device::Scheduled(d) => d.result(),
             Device::ElectricResistanceWaterHeater(d) => d.result(),
             Device::Battery(d) => d.result(),
+            Device::ElectricVehicle(d) => d.result(),
         }
     }
 
@@ -92,6 +103,7 @@ impl Device {
             Device::Scheduled(d) => d.update_inputs(),
             Device::ElectricResistanceWaterHeater(d) => d.update_inputs(indoor_temperature_c),
             Device::Battery(d) => d.update_inputs(None, None),
+            Device::ElectricVehicle(d) => d.update_inputs(),
         }
     }
 
@@ -101,6 +113,10 @@ impl Device {
             Device::Scheduled(_) => Ok(()),
             Device::ElectricResistanceWaterHeater(d) => d.update_results(),
             Device::Battery(d) => {
+                d.update_results();
+                Ok(())
+            }
+            Device::ElectricVehicle(d) => {
                 d.update_results();
                 Ok(())
             }
@@ -116,6 +132,7 @@ impl Device {
             Device::Scheduled(d) => d.update_model(voltage, control),
             Device::ElectricResistanceWaterHeater(d) => d.update_model(voltage, control),
             Device::Battery(d) => d.update_model(voltage, control),
+            Device::ElectricVehicle(d) => d.update_model(voltage, control),
         }
     }
 
@@ -124,6 +141,7 @@ impl Device {
             Device::Scheduled(d) => d.take_warnings(),
             Device::ElectricResistanceWaterHeater(d) => d.take_warnings(),
             Device::Battery(d) => d.take_warnings(),
+            Device::ElectricVehicle(d) => d.take_warnings(),
         }
     }
 }

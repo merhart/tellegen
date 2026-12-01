@@ -15,7 +15,7 @@ use crate::zip::{run_zip, ZipAssignment, ZipData};
 #[serde(rename_all = "snake_case")]
 pub enum EndUse {
     WaterHeating,
-    /// OCHRE's "EV". Only the scheduled vehicle (`ScheduledEV`) exists so far.
+    /// OCHRE's "EV".
     Ev,
     Battery,
     Lighting,
@@ -62,7 +62,8 @@ pub struct Control {
     /// OCHRE's "Deadband" for a water heater, in K, with the same rule.
     #[serde(default)]
     pub deadband_k: Option<f64>,
-    /// OCHRE's "Max Power" for a water heater, in kW, with the same rule.
+    /// OCHRE's "Max Power" for a water heater, in kW, with the same rule. For
+    /// an electric vehicle it is the charging power from now on.
     #[serde(default)]
     pub max_power_kw: Option<f64>,
     /// OCHRE's "SOC" for a battery: the state of charge to reach by the end
@@ -72,7 +73,8 @@ pub struct Control {
     /// OCHRE's "Min SOC": how far self-consumption may discharge a battery.
     #[serde(default)]
     pub min_soc: Option<f64>,
-    /// OCHRE's "Max SOC": how far self-consumption may charge a battery.
+    /// OCHRE's "Max SOC": how far self-consumption may charge a battery, or
+    /// how far an electric vehicle charges from now on.
     #[serde(default)]
     pub max_soc: Option<f64>,
     /// OCHRE's "Self Consumption Mode": switch a battery's self-consumption
@@ -86,6 +88,14 @@ pub struct Control {
     /// OCHRE's "Max Export Limit", likewise for export, in kW.
     #[serde(default)]
     pub max_export_limit_kw: Option<f64>,
+    /// OCHRE's "SOC Rate" for an electric vehicle: the charging power as a
+    /// rate of change of its state of charge, per hour.
+    #[serde(default)]
+    pub soc_rate_per_hour: Option<f64>,
+    /// OCHRE's "Delay" for an electric vehicle: put the start of charging
+    /// off by this many time steps. It is ignored once charging has started.
+    #[serde(default)]
+    pub delay_steps: Option<u32>,
 }
 
 impl Control {
@@ -102,6 +112,8 @@ impl Control {
             && self.self_consumption_mode.is_none()
             && self.max_import_limit_kw.is_none()
             && self.max_export_limit_kw.is_none()
+            && self.soc_rate_per_hour.is_none()
+            && self.delay_steps.is_none()
     }
 }
 

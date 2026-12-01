@@ -32,8 +32,13 @@ Translated so far:
   power, and capacity fade with rainflow cycle counting. In a dwelling it
   carries the house through a grid outage while it can.
 
-Not translated yet: event-based loads, the event-based electric vehicle with
-its own state of charge, heat pump and gas
+- the electric vehicle: it charges during parking events the caller gives,
+  with its own state of charge, charge it missed carried to the next
+  arrival, and control by delay, power, rate of charge and maximum state of
+  charge.
+
+Not translated yet: event-based appliances, OCHRE's sampling of vehicle
+parking events, heat pump and gas
 water heaters, duty cycle control, PV, gas generators, the envelope and HVAC.
 
 ```rust

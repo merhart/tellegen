@@ -39,6 +39,7 @@ from ochre.Equipment import (
     ALL_END_USES,
     Battery,
     ElectricResistanceWaterHeater,
+    ElectricVehicle,
     LightingLoad,
     ScheduledEV,
     ScheduledLoad,
@@ -1122,6 +1123,159 @@ def case_batteries():
     }
 
 
+def ev_row(eq):
+    """One electric vehicle after `update`."""
+    return {
+        **equipment_row(eq),
+        "soc": float(eq.soc),
+        "unmet_load": float(eq.unmet_load),
+        "parked": bool(eq.in_event),
+        "max_power_ctrl": float(eq.max_power_ctrl),
+        "sensible_gain": float(eq.sensible_gain),
+    }
+
+
+def ev_run(name, step_s, steps, description, events, control=None, dead_grid=None, **kwargs):
+    """Step one OCHRE electric vehicle whose parking events are given.
+
+    `events` lists (arrival, departure, state of charge on arrival) with times
+    in seconds from the start of the run. `control` maps a step to a signal.
+    """
+    time_res = dt.timedelta(seconds=step_s)
+    event_schedule = pd.DataFrame(
+        {
+            "start_time": [START + dt.timedelta(seconds=start) for start, _, _ in events],
+            "end_time": [START + dt.timedelta(seconds=end) for _, end, _ in events],
+            "start_soc": [float(soc) for _, _, soc in events],
+        }
+    )
+    eq = ElectricVehicle(
+        start_time=START,
+        time_res=time_res,
+        duration=time_res * steps,
+        event_schedule=event_schedule,
+        verbosity=9,
+        save_results=False,
+        **kwargs,
+    )
+    warned = []
+    eq.warn = lambda *msg: warned.append(msg)
+    signals = [None] * steps
+    for step, signal in (control or {}).items():
+        signals[step] = signal
+    rows = []
+    for i in range(steps):
+        signal = dict(signals[i]) if signals[i] is not None else None
+        if dead_grid is None:
+            eq.update(control_signal=signal)
+        else:
+            eq.update_inputs()
+            eq.current_schedule["Voltage (-)"] = 0.0 if i in dead_grid else 1.0
+            eq.update_model(signal)
+            eq.update_results()
+        rows.append(ev_row(eq))
+    return {
+        "name": name,
+        "description": description,
+        "drive": "public" if dead_grid is None else "injected_voltage",
+        "step_s": step_s,
+        "arguments": kwargs,
+        "capacity": float(eq.capacity),
+        "max_power": float(eq.max_power),
+        "events": [list(event) for event in events],
+        "control": signals,
+        "dead_grid_steps": sorted(dead_grid) if dead_grid is not None else None,
+        "warnings": len(warned),
+        "outputs": columns(rows),
+    }
+
+
+def case_electric_vehicles():
+    hour = 3600
+    day = 24 * hour
+    runs = [
+        ev_run(
+            "bev_level_2", 900, 288,
+            "A battery electric vehicle on a level 2 charger over three days, with arrival and "
+            "departure times off the time grid and a last stay that outlasts the run.",
+            [
+                (17 * hour + 37 * 60, day + 7 * hour + 10 * 60, 0.45),
+                (day + 18 * hour + 22 * 60 + 30, 2 * day + 7 * hour, 0.3),
+                (2 * day + 12 * hour, 2 * day + 13 * hour, 0.6),
+                (2 * day + 19 * hour, 3 * day + 8 * hour, 0.5),
+            ],
+            vehicle_type="BEV", charging_level="Level 2", capacity=60,
+        ),
+        ev_run(
+            "phev_level_1", 300, 576,
+            "A plug-in hybrid given by its range, on a level 1 charger.",
+            [(18 * hour, day + 6 * hour + 30 * 60, 0.1), (day + 17 * hour + 10 * 60, 2 * day + 7 * hour, 0.35)],
+            vehicle_type="PHEV", charging_level="Level1", range=25,
+        ),
+        ev_run(
+            "external_control", 300, 400,
+            "Delays, a maximum power, a power setpoint, a rate of charge, a maximum state of "
+            "charge and a load fraction; one stay is delayed past its end and skipped.",
+            [(1800, 30000, 0.2), (36000, 60000, 0.5), (70000, 110000, 0.35)],
+            control={
+                1: {},
+                2: {"Delay": 3},
+                4: {"Delay": True},
+                12: {"Delay": 2},
+                15: {"Max Power": 6.0},
+                20: {"P Setpoint": 3.3},
+                25: {"SOC Rate": 0.05},
+                30: {"Load Fraction": 0},
+                31: {"Load Fraction": 1},
+                40: {"Max SOC": 0.6},
+                110: {"Max SOC": 1.0, "Max Power": 11.5},
+                118: {"Delay": 500},
+                240: {"P Setpoint": -2.0},
+                250: {"Max Power": 11.5, "P Setpoint": 20.0},
+                260: {"Max Power": 8.0},
+            },
+            vehicle_type="BEV", charging_level="Level2", range=250, max_power=9.6,
+        ),
+        ev_run(
+            "edge_events", 600, 200,
+            "A stay under way when the run starts, stays back to back, a stay of no length and "
+            "short stays.",
+            [
+                (-3600, 6000, 0.3),
+                (6000, 12000, 0.9),
+                (15000, 15000, 0.5),
+                (20000, 26000, 0.05),
+                (30000, 31200, 0.1),
+                (40000, 70000, 0.02),
+            ],
+            vehicle_type="BEV", charging_level="Level2", capacity=40,
+        ),
+        ev_run(
+            "dead_grid_minimum_times", 300, 400,
+            "A dead grid during charging leaves charge unmet at the next arrival; minimum on "
+            "and off times.",
+            [(3000, 30000, 0.15), (40000, 60000, 0.1), (70000, 100000, 0.4)],
+            dead_grid=set(range(15, 95)) | set(range(140, 143)),
+            vehicle_type="BEV", charging_level="Level2", capacity=60,
+            **{"EV Minimum On Time": 30, "EV Minimum Off Time": 20},
+        ),
+        ev_run(
+            "no_events", 900, 24,
+            "No parking events: the vehicle never charges.",
+            [],
+            vehicle_type="BEV", charging_level="Level2", capacity=60,
+        ),
+    ]
+    return {
+        "meta": meta(
+            "electric_vehicles",
+            "public",
+            "Electric vehicles with their parking events given; each run names how it was driven.",
+        ),
+        "runs": runs,
+    }
+
+
 def harness_dwelling(name, steps, step, equipment):
     """A `Dwelling` holding `equipment` and no envelope, built without `Dwelling.__init__`."""
     dwelling = object.__new__(Dwelling)
@@ -1356,6 +1510,7 @@ CASES = [
     case_water_tanks,
     case_water_heaters,
     case_batteries,
+    case_electric_vehicles,
     case_zip_table,
     case_scheduled_mels,
     case_scheduled_public_voltage,

@@ -72,6 +72,10 @@ OCHRE dependency; it is in `requirements.lock` for this purpose only.
   runs with both inputs at zero and the battery cools toward 0 degrees C.
   Only a battery with a zone has a thermal model; the default has none.
   `batteries.json`, run `thermal_model`, records it.
+- **A vehicle's scheduled limits are dropped.** `ElectricVehicle` lists the
+  schedule inputs "EV Max Power (kW)" and "EV Max SOC (-)", but
+  `EventBasedLoad.initialize_schedule` replaces the list with the power and
+  gas columns, so neither is ever read. The limits work as control signals.
 - **`Equipment.run_zip` uses the coefficients crosswise.** Real power is scaled
   with `Zq, Iq, Pq` and reactive power with `Zp, Ip, Pp`.
   `scheduled_injected_voltage.json` records it.
@@ -111,3 +115,9 @@ with grid outages, in `tests/ochre_dwelling.rs`. Every quantity must agree
 within 1e-10: power, setpoint, efficiency, state of charge, capacity, the
 three degradation states and temperature. The largest difference seen is
 2e-14.
+
+The electric vehicles are compared in `tests/ochre_ev.rs`. OCHRE is given the
+parking events through its `event_schedule` argument, so it samples nothing.
+Power, state of charge, unmet load and the charging power limit must agree
+within 1e-12, and the mode, the time in it, the parked flag and the number of
+warnings must be equal. The largest difference seen is 1e-16.

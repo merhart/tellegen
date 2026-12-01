@@ -28,10 +28,11 @@ Translated so far:
 | `StratifiedWaterModel`, `OneNodeWaterModel`, `TwoNodeWaterModel` | `model::StratifiedWaterModel` |
 | `WaterHeater`, `ElectricResistanceWaterHeater` | `ElectricResistanceWaterHeater` |
 | `Generator`, `Battery` | `Battery` |
+| `EventBasedLoad`, `ElectricVehicle` with a given `event_schedule` | `ElectricVehicle` |
 
-An electric vehicle exists only as a scheduled charging profile
-(`"end_use": "ev"`); OCHRE's event-based vehicle with its own state of charge
-is not translated. Event-based loads, heat pump and gas water heaters, PV, gas
+OCHRE samples a vehicle's parking events from charging data; here the caller
+gives them, and that sampling is not translated. Event-based appliances
+(washer, dryer, dishwasher, range), heat pump and gas water heaters, PV, gas
 generators, the building envelope and HVAC are not translated yet. Neither is
 duty cycle control of a water heater from outside, nor OCHRE's equivalent
 battery model.
@@ -103,6 +104,32 @@ Capacity fades with calendar age and cycling. That step runs once a day, at
 midnight, so the time grid's `start_second_of_day` matters for runs longer
 than a day; `"enable_degradation": false` turns it off.
 
+An electric vehicle charges while it is parked at home. The caller gives the
+parking events, in order and without overlap:
+
+```json
+{
+  "kind": "electric_vehicle",
+  "vehicle_type": "bev",
+  "charging_level": "level2",
+  "capacity_kwh": 60,
+  "events": [
+    { "start_s": 63420, "end_s": 112200, "start_soc": 0.45 },
+    { "start_s": 151200, "end_s": 198000, "start_soc": 0.3 }
+  ]
+}
+```
+
+Times are seconds from the start of the run and are rounded to the nearest
+time step. On arrival the vehicle takes the event's state of charge and
+charges at full power until it is full or leaves. `range_miles` can stand in
+for the capacity, at 325 Wh per mile, and `max_power_kw` replaces the default
+power of the charging level. If the vehicle leaves with less charge than full
+power would have given it, because charging was delayed, limited or cut by a
+dead grid, it arrives that much lower the next time; what would take it below
+empty is reported as unmet load. A vehicle can also be given as a scheduled
+charging profile, a scheduled load with `"end_use": "ev"`.
+
 `zip` chooses the device's ZIP data: `"table"` (the default) takes the row of
 OCHRE's ZIP table for the device's name, as an OCHRE dwelling does; `"none"`
 gives no reactive power; `{"custom": {...}}` states the seven values.
@@ -131,7 +158,13 @@ gives no reactive power; `{"custom": {...}}` states the seven values.
   `self_consumption_mode`, `max_import_limit_kw` and `max_export_limit_kw`.
   A power setpoint overrides the rest for the step. The limits and the mode
   stay as set, so a minimum state of charge given once keeps the battery from
-  discharging below it from then on.
+  discharging below it from then on. An electric vehicle accepts
+  `delay_steps` (put the start of charging off; ignored once it has started),
+  `max_power_kw`, `p_setpoint_kw` or `soc_rate_per_hour` (the charging power
+  from now on), `max_soc` and a `load_fraction` of 0 or 1. The power and the
+  maximum state of charge stay as set. The power is not held to the
+  charger's rating, and a maximum state of charge below the present one
+  stops the run with an error, as it stops OCHRE.
 
 With a dead grid, a dwelling with a battery in self-consumption first tries
 to run on it. If the battery brings the dwelling's net power under 1 W the
@@ -164,6 +197,11 @@ the real ones. `"zip_assignment": "corrected"` uses each for its own power.
 
 A run with either option is no longer OCHRE's result.
 `ModelOptions::is_ochre` tells the two kinds of run apart.
+
+OCHRE's vehicle lists the schedule columns `EV Max Power (kW)` and
+`EV Max SOC (-)`, but drops them when it reads its schedule, so they have no
+effect; this crate does not read them. The same limits work as control
+signals.
 
 A third behavior has no option yet and is reproduced as it is. A battery's
 thermal model, enabled by `thermal_model_initial_temperature_c`, receives
@@ -214,6 +252,12 @@ within 1e-10; the largest difference seen is 2e-14, and 2e-16 without the
 thermal model. A dwelling with a battery, a water heater and two loads is
 compared through three grid outages: the battery carries the house for 45
 steps and the dwelling sheds its load for 61.
+
+Six electric vehicle runs are given their parking events: times off the time
+grid, a stay under way at the start, stays back to back, a stay of no length,
+a stay delayed past its end, every control signal, minimum times and a dead
+grid that leaves charge unmet. Power, state of charge, unmet load and the
+parked flag agree within 1e-12; the largest difference seen is 1e-16.
 
 OCHRE writes a tank's average, highest and lowest temperature before it
 advances the tank, so those results describe the start of the time step.

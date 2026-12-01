@@ -403,6 +403,79 @@ impl Default for BatterySpec {
     }
 }
 
+/// The kind of electric vehicle; with its range it selects OCHRE's default
+/// charging power.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum VehicleType {
+    /// Battery electric vehicle.
+    Bev,
+    /// Plug-in hybrid.
+    Phev,
+}
+
+/// The charger a vehicle uses at home.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ChargingLevel {
+    /// 1.4 kW.
+    Level1,
+    /// 3.6 kW for a plug-in hybrid, 7.2 kW for a battery electric vehicle
+    /// under 175 miles of range and 11.5 kW above.
+    Level2,
+}
+
+/// One stay of the vehicle at home.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ParkingEvent {
+    /// Arrival, in seconds from the start of the run. It is rounded to the
+    /// nearest time step; an event may start before the run.
+    pub start_s: i64,
+    /// Departure, in seconds from the start of the run, rounded likewise.
+    pub end_s: i64,
+    /// State of charge on arrival, between 0 and 1.
+    pub start_soc: f64,
+}
+
+fn default_ev_name() -> String {
+    "EV".to_owned()
+}
+
+/// An electric vehicle that charges while parked. Its parking events come
+/// from the caller, in order and without overlap; OCHRE's `event_schedule`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ElectricVehicleSpec {
+    #[serde(default = "default_ev_name")]
+    pub name: String,
+    pub vehicle_type: VehicleType,
+    pub charging_level: ChargingLevel,
+    /// Battery capacity in kWh. It or `range_miles` is required; with both,
+    /// the capacity counts.
+    #[serde(default)]
+    pub capacity_kwh: Option<f64>,
+    /// Range in miles, which gives the capacity at 325 Wh per mile.
+    #[serde(default)]
+    pub range_miles: Option<f64>,
+    /// Charging power in kW, instead of the default of the charging level.
+    #[serde(default)]
+    pub max_power_kw: Option<f64>,
+    pub events: Vec<ParkingEvent>,
+    #[serde(default)]
+    pub zip: ZipChoice,
+    /// OCHRE's "EV Minimum On Time", in seconds.
+    #[serde(default)]
+    pub min_on_s: u64,
+    /// OCHRE's "EV Minimum Off Time", in seconds.
+    #[serde(default)]
+    pub min_off_s: u64,
+}
+
 /// One device of a dwelling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -411,6 +484,7 @@ pub enum EquipmentSpec {
     Scheduled(ScheduledLoadSpec),
     ElectricResistanceWaterHeater(ElectricResistanceWaterHeaterSpec),
     Battery(BatterySpec),
+    ElectricVehicle(ElectricVehicleSpec),
 }
 
 impl EquipmentSpec {
@@ -419,6 +493,7 @@ impl EquipmentSpec {
             EquipmentSpec::Scheduled(spec) => &spec.name,
             EquipmentSpec::ElectricResistanceWaterHeater(spec) => &spec.name,
             EquipmentSpec::Battery(spec) => &spec.name,
+            EquipmentSpec::ElectricVehicle(spec) => &spec.name,
         }
     }
 }
