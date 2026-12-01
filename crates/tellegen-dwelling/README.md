@@ -30,6 +30,8 @@ Translated so far:
 - the heat pump water heater: a heat pump whose capacity and efficiency
   follow the air around it and the water at its condenser, with the two
   elements as backup and on their own in cold surroundings.
+- gas and tankless water heaters: a tank with a burner, and OCHRE's
+  electric and gas-fired heaters without a tank.
 - the battery: scheduled power or state of charge, self-consumption of the
   dwelling's net power, external setpoints, an efficiency that depends on
   power, and capacity fade with rainflow cycle counting. In a dwelling it
@@ -62,7 +64,7 @@ Translated so far:
   reports itself as a battery (energy, range, maximum power, efficiency,
   baseline power), so a controller can treat them alike.
 
-Not translated yet: OCHRE's sampling of vehicle parking events, the conversion of weather into PV power, gas water heaters, duty cycle control, gas generators, and for HVAC the lookup of multi-speed ratings and the duct efficiency of ASHRAE 152.
+Not translated yet: OCHRE's sampling of vehicle parking events, the conversion of weather into PV power, duty cycle control, gas generators and fuel cells, and for HVAC the lookup of multi-speed ratings and the duct efficiency of ASHRAE 152.
 
 ```rust
 use tellegen_dwelling::{Dwelling, DwellingSpec, ScheduleTable, StepInputs};

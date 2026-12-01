@@ -5,7 +5,8 @@
 mod common;
 
 use common::{
-    control, heat_pump_water_heater_spec, numbers, parse, strings, water_heater_spec, Deviation,
+    control, gas_water_heater_spec, heat_pump_water_heater_spec, numbers, parse, strings,
+    tankless_water_heater_spec, water_heater_spec, Deviation,
 };
 use serde_json::Value;
 use tellegen_dwelling::{ModelOptions, ScheduleTable, TimeGrid, WaterHeater};
@@ -28,6 +29,18 @@ fn water_heaters_match_ochre_at_every_step() {
 /// Heat pump water heaters: the same comparison, with the heat pump's
 /// capacity, coefficient of performance and latent gain, in warm and cold
 /// surroundings, with and without the elements.
+#[test]
+fn gas_water_heaters_match_ochre_at_every_step() {
+    compare(&parse(include_str!("data/ochre/gas_water_heaters.json")));
+}
+
+#[test]
+fn tankless_water_heaters_match_ochre_at_every_step() {
+    compare(&parse(include_str!(
+        "data/ochre/tankless_water_heaters.json"
+    )));
+}
+
 #[test]
 fn heat_pump_water_heaters_match_ochre_at_every_step() {
     compare(&parse(include_str!(
@@ -52,7 +65,11 @@ fn compare(reference: &Value) {
         let h_delivered = column("h_delivered");
         let h_loss = column("h_loss");
         let h_unmet = column("h_unmet_load");
-        let steps = electric.len();
+        // Where OCHRE stopped the run with an error, the schedule has one
+        // more row than there are results.
+        let stopped = run["stopped"]["step"].as_u64();
+        let rows = electric.len();
+        let steps = rows + usize::from(stopped.is_some());
 
         let time = TimeGrid {
             step_s: u32::try_from(run["step_s"].as_u64().expect("step_s")).expect("u32"),
@@ -67,7 +84,22 @@ fn compare(reference: &Value) {
         let nominal_cop = run["properties"]
             .get("HPWH COP (-)")
             .and_then(Value::as_f64);
+        let class = run["class"].as_str().expect("a class");
+        let tankless = class.contains("Tankless");
+        let gas = class.starts_with("Gas");
         let mut heater = match nominal_cop {
+            None if tankless => WaterHeater::new_tankless(
+                &tankless_water_heater_spec(class, &run["properties"]),
+                &time,
+                &schedule,
+                &options,
+            ),
+            None if gas => WaterHeater::new_gas(
+                &gas_water_heater_spec(&run["properties"]),
+                &time,
+                &schedule,
+                &options,
+            ),
             Some(_) => WaterHeater::new_heat_pump(
                 &heat_pump_water_heater_spec(&run["properties"]),
                 &time,
@@ -96,6 +128,18 @@ fn compare(reference: &Value) {
                 column("latent_gain"),
             )
         });
+        assert_eq!(heater.is_gas(), gas, "{name}");
+        assert_eq!(
+            heater.is_electric(),
+            run["is_electric"].as_bool().expect("a flag"),
+            "{name}"
+        );
+        let gas_power = column("gas_therms_per_hour");
+        assert_eq!(
+            gas_power.iter().any(|g| *g > 0.0),
+            gas,
+            "{name}: gas burned"
+        );
         assert_eq!(
             heater.use_ideal_capacity(),
             run["use_ideal_capacity"].as_bool().expect("ideal"),
@@ -118,7 +162,7 @@ fn compare(reference: &Value) {
             .unwrap_or_default();
         let controls = run["control"].as_array();
         let mut warnings = 0;
-        for step in 0..steps {
+        for step in 0..rows {
             let signal = controls.and_then(|c| control(&c[step]));
             let voltage = if dead_grid.contains(&(step as u64)) {
                 0.0
@@ -163,6 +207,12 @@ fn compare(reference: &Value) {
             let result = heater.result();
             state.check(result.electric_kw, electric[step], "electric power", step);
             state.check(result.reactive_kvar, reactive[step], "reactive power", step);
+            state.check(
+                result.gas_therms_per_hour,
+                gas_power[step],
+                "gas power",
+                step,
+            );
             assert_eq!(result.mode, mode[step], "{name}: mode at step {step}");
             #[allow(clippy::cast_precision_loss)]
             let seconds = heater.time_in_mode_s() as f64;
@@ -221,6 +271,15 @@ fn compare(reference: &Value) {
                 "unmet load",
                 step,
             );
+        }
+        if let Some(step) = stopped {
+            assert_eq!(step as usize, rows, "{name}");
+            let signal = controls.and_then(|c| control(&c[rows]));
+            heater.update_inputs(None, None).expect("a schedule row");
+            let error = heater
+                .update_model(1.0, signal.as_ref())
+                .expect_err("OCHRE stops here");
+            println!("{name}: stops at step {step} as OCHRE does: {error}");
         }
         assert_eq!(
             warnings as u64,

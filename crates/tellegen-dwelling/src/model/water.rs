@@ -103,6 +103,8 @@ pub struct StratifiedWaterModel {
     h_unmet_load: f64,
     mains_temperature_c: f64,
     outlet_temperature_c: f64,
+    /// The draws and temperatures of the step in progress.
+    inputs: WaterInputs,
 }
 
 fn cumulative(values: impl IntoIterator<Item = f64>) -> Vec<f64> {
@@ -200,7 +202,60 @@ impl StratifiedWaterModel {
             h_unmet_load: 0.0,
             mains_temperature_c: 0.0,
             outlet_temperature_c: 0.0,
+            inputs: WaterInputs::default(),
         })
+    }
+
+    /// OCHRE's `IdealWaterModel`, which stands behind a tankless water
+    /// heater: one node of 1000 L, all but perfectly insulated, at the
+    /// setpoint.
+    pub fn ideal(
+        setpoint_c: f64,
+        tempered_draw_temperature_c: f64,
+        step_s: f64,
+    ) -> Result<Self, DwellingError> {
+        let volume_l = 1000.0;
+        let parameters = RcParameters {
+            capacitances: vec![("WH1".to_owned(), volume_l * WATER_C)],
+            resistances: vec![("WH1".to_owned(), "AMB".to_owned(), 1e6)],
+            external_nodes: vec!["AMB".to_owned()],
+            ..RcParameters::default()
+        };
+        let mut rc = RcModel::new(&parameters, step_s)?;
+        rc.state_space_mut().set_states(&[setpoint_c]);
+        Ok(Self {
+            rc,
+            step_s,
+            n_nodes: 1,
+            volume_l,
+            volume_fractions: vec![1.0],
+            tempered_draw_temperature_c,
+            draw_total: 0.0,
+            h_delivered: 0.0,
+            h_injections: 0.0,
+            h_loss: 0.0,
+            h_unmet_load: 0.0,
+            mains_temperature_c: 0.0,
+            outlet_temperature_c: 0.0,
+            inputs: WaterInputs::default(),
+        })
+    }
+
+    /// Set the temperature of one node, as a tankless water heater sets its
+    /// one node to the setpoint or to the temperature it can reach.
+    pub fn set_temperature(&mut self, node: usize, temperature_c: f64) {
+        let mut states = self.rc.state_space().states().to_vec();
+        states[node] = temperature_c;
+        self.rc.state_space_mut().set_states(&states);
+    }
+
+    /// `update_water_draw` again for the step's draws at the temperatures
+    /// the tank has now: the heat each node gains in W. What the tank
+    /// delivers and leaves unmet follows; the inputs of the network, set by
+    /// `update_inputs`, stay as they were.
+    pub fn redraw(&mut self) -> Vec<f64> {
+        let inputs = self.inputs;
+        self.update_water_draw(&inputs)
     }
 
     /// The RC network of the tank.
@@ -376,6 +431,7 @@ impl StratifiedWaterModel {
     /// `StratifiedWaterModel.update_inputs`: take the step's draw and
     /// temperatures and set the network's inputs.
     pub fn update_inputs(&mut self, inputs: &WaterInputs) {
+        self.inputs = *inputs;
         let heats = self.update_water_draw(inputs);
         let init = self.rc.state_space_mut().inputs_init_mut();
         init[0] = inputs.zone_temperature_c;

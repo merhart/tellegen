@@ -749,3 +749,49 @@ fn a_dwelling_with_pv_and_a_battery_matches_ochre() {
     );
     deviation.report("dwelling_harness_pv_battery");
 }
+
+/// A gas water heater with a standing pilot needs no electricity: OCHRE
+/// marks it as not electric, and a dwelling that loses its grid leaves it
+/// running while everything electric goes off. One with an energy factor
+/// from 0.7 goes off with the rest.
+#[test]
+fn a_gas_water_heater_with_a_pilot_burns_on_through_an_outage() {
+    let steps = 120;
+    let gas_burned_without_grid = |energy_factor: f64| -> (f64, f64) {
+        let spec = serde_json::json!({
+            "time": { "step_s": 60, "steps": steps },
+            "equipment": [
+                { "kind": "scheduled", "name": "MELs", "zip": "none" },
+                {
+                    "kind": "gas_water_heater", "energy_factor": energy_factor,
+                    "setpoint_c": 51.67, "capacity_w": 9000.0, "efficiency": 0.78,
+                    "tank": { "volume_l": 151.4, "height_m": 1.3, "ua_w_per_k": 4.3 }
+                }
+            ]
+        });
+        let spec = DwellingSpec::from_json(&spec.to_string()).expect("a description");
+        let mut schedule = ScheduleTable::new();
+        schedule.insert("MELs (kW)", vec![0.5; steps]);
+        schedule.insert("Water Heating (L/min)", vec![8.0; steps]);
+        schedule.insert("Mains Temperature (C)", vec![10.0; steps]);
+        schedule.insert("Zone Temperature (C)", vec![20.0; steps]);
+        let mut dwelling = Dwelling::new(&spec, &schedule).expect("a dwelling");
+        let (mut gas, mut electric) = (0.0, 0.0);
+        for _ in 0..steps {
+            let inputs = StepInputs {
+                voltage_pu: Some(0.0),
+                ..StepInputs::default()
+            };
+            let result = dwelling.step(&inputs).expect("a step");
+            gas += result.gas_therms_per_hour;
+            electric += result.electric_kw;
+        }
+        (gas, electric)
+    };
+    let (gas, electric) = gas_burned_without_grid(0.62);
+    assert!(gas > 0.0, "the pilot heater burned {gas}");
+    assert_eq!(electric, 0.0);
+    let (gas, electric) = gas_burned_without_grid(0.75);
+    assert_eq!(gas, 0.0);
+    assert_eq!(electric, 0.0);
+}

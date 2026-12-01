@@ -1,22 +1,23 @@
-//! Electric water heaters: a stratified tank heated by two resistance
-//! elements, or by a heat pump with the elements as backup.
+//! Water heaters with a tank: heated by two resistance elements, by a heat
+//! pump with the elements as backup, or by a gas burner; and water heaters
+//! without one.
 //!
-//! Translated from `WaterHeater`, `ElectricResistanceWaterHeater` and
-//! `HeatPumpWaterHeater` of OCHRE 0.9.2 (`ochre/Equipment/WaterHeater.py`,
+//! Translated from `WaterHeater`, `ElectricResistanceWaterHeater`,
+//! `HeatPumpWaterHeater`, `GasWaterHeater`, `TanklessWaterHeater` and
+//! `GasTanklessWaterHeater` of OCHRE 0.9.2 (`ochre/Equipment/WaterHeater.py`,
 //! BSD-3-Clause, `licenses/OCHRE-LICENSE`). Duty cycle control from outside
 //! (`run_duty_cycle_control`) is not translated; setpoint, deadband, maximum
-//! power and load fraction are. Gas and tankless water heaters are not
-//! translated.
+//! power and load fraction are.
 
-use crate::equipment::{Control, Core, EndUse, EquipmentResult, EquivalentBattery};
+use crate::equipment::{Control, Core, EndUse, EquipmentResult, EquivalentBattery, ON_OFF};
 use crate::error::DwellingError;
 use crate::model::water::{
     StratifiedWaterModel, TankLoss, WaterInputs, WaterTank, DEFAULT_DEADBAND_K,
     DEFAULT_TEMPERED_DRAW_C,
 };
 use crate::request::{
-    ElectricResistanceWaterHeaterSpec, HeatPumpWaterHeaterSpec, ModelOptions, TimeGrid,
-    WaterTankSpec, ZipChoice,
+    ElectricResistanceWaterHeaterSpec, GasWaterHeaterSpec, HeatPumpWaterHeaterSpec, ModelOptions,
+    TanklessWaterHeaterSpec, TimeGrid, WaterTankSpec, ZipChoice,
 };
 use crate::schedule::ScheduleTable;
 use crate::zip::{ZipData, ZipModel};
@@ -55,6 +56,14 @@ const RESISTANCE: Modes = Modes {
     lower: 1,
     off: 2,
 };
+/// A gas heater is on or off; its burner counts as the lower element and
+/// it has no upper one.
+const GAS: Modes = Modes {
+    heat_pump: None,
+    upper: usize::MAX,
+    lower: 0,
+    off: 1,
+};
 const HEAT_PUMP: Modes = Modes {
     heat_pump: Some(0),
     upper: 2,
@@ -82,6 +91,29 @@ const COP_COEFFICIENTS: [f64; 6] = [1.1332, 0.063, -0.0000979, -0.00972, -0.0000
 const HEAT_PUMP_NODES_12: [f64; 12] = [
     0.0, 0.0, 0.0, 0.0, 0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 5.0,
 ];
+
+/// OCHRE's `kwh_to_therms`, to the digit its unit conversion returns.
+const KWH_TO_THERMS: f64 = 0.034121411564883755;
+
+/// What a gas water heater keeps beyond the base class.
+#[derive(Clone, Copy, Debug)]
+struct Gas {
+    /// Share of the tank's heat loss that warms the surroundings; the rest
+    /// leaves through the flue.
+    skin_loss_frac: f64,
+    /// Whether the heater needs electricity to run.
+    is_electric: bool,
+}
+
+/// What a tankless water heater keeps beyond the base class.
+#[derive(Clone, Copy, Debug)]
+struct Tankless {
+    /// The heat in W the step's draw takes from water at the setpoint.
+    heat_from_draw_w: f64,
+    /// Constant electric power of a gas-fired heater, in kW; none for an
+    /// electric one.
+    gas_parasitic_kw: Option<f64>,
+}
 
 /// The heat pump of a heat pump water heater.
 #[derive(Clone, Debug)]
@@ -140,6 +172,8 @@ pub struct WaterHeater {
     /// capacity: the first mode with a share above zero.
     duty_order: Vec<usize>,
     heat_pump: Option<HeatPump>,
+    gas: Option<Gas>,
+    tankless: Option<Tankless>,
     schedule: Columns,
     /// The step's schedule values, which an external signal may replace.
     scheduled_setpoint: Option<f64>,
@@ -271,7 +305,59 @@ impl WaterHeater {
         schedule: &ScheduleTable,
         options: &ModelOptions,
     ) -> Result<Self, DwellingError> {
-        Self::build(spec, 2, time, schedule, options)
+        Self::build(spec, 2, time, schedule, options, None, None)
+    }
+
+    /// A gas water heater with a tank: OCHRE's `GasWaterHeater`.
+    pub fn new_gas(
+        spec: &GasWaterHeaterSpec,
+        time: &TimeGrid,
+        schedule: &ScheduleTable,
+        options: &ModelOptions,
+    ) -> Result<Self, DwellingError> {
+        let (skin_loss_frac, is_electric) = if spec.energy_factor < 0.7 {
+            (0.64, false)
+        } else if spec.energy_factor < 0.8 {
+            (0.91, true)
+        } else {
+            (0.96, true)
+        };
+        let gas = Gas {
+            skin_loss_frac,
+            is_electric,
+        };
+        Self::build(
+            &spec.as_resistance(),
+            2,
+            time,
+            schedule,
+            options,
+            Some(gas),
+            None,
+        )
+    }
+
+    /// A water heater without a tank, electric or gas: OCHRE's
+    /// `TanklessWaterHeater` and `GasTanklessWaterHeater`.
+    pub fn new_tankless(
+        spec: &TanklessWaterHeaterSpec,
+        time: &TimeGrid,
+        schedule: &ScheduleTable,
+        options: &ModelOptions,
+    ) -> Result<Self, DwellingError> {
+        let tankless = Tankless {
+            heat_from_draw_w: 0.0,
+            gas_parasitic_kw: spec.gas_parasitic_power_w.map(|power| power / 1000.0),
+        };
+        Self::build(
+            &spec.as_resistance(),
+            1,
+            time,
+            schedule,
+            options,
+            None,
+            Some(tankless),
+        )
     }
 
     fn build(
@@ -280,16 +366,30 @@ impl WaterHeater {
         time: &TimeGrid,
         schedule: &ScheduleTable,
         options: &ModelOptions,
+        gas: Option<Gas>,
+        tankless: Option<Tankless>,
     ) -> Result<Self, DwellingError> {
         let step_s = f64::from(time.step_s);
-        let tank = StratifiedWaterModel::new(
-            &tank(&spec.tank, default_nodes, spec.setpoint_c, spec.deadband_k)?,
-            step_s,
-        )?;
+        let tank = if tankless.is_some() {
+            StratifiedWaterModel::ideal(
+                spec.setpoint_c,
+                spec.tank
+                    .mixed_delivery_temperature_c
+                    .unwrap_or(DEFAULT_TEMPERED_DRAW_C),
+                step_s,
+            )?
+        } else {
+            StratifiedWaterModel::new(
+                &tank(&spec.tank, default_nodes, spec.setpoint_c, spec.deadband_k)?,
+                step_s,
+            )?
+        };
+        let on_off = gas.is_some() || tankless.is_some();
         let n = tank.n_nodes();
-        let use_ideal_capacity = spec
-            .use_ideal_capacity
-            .unwrap_or(time.step_s >= IDEAL_CAPACITY_STEP_S);
+        let use_ideal_capacity = tankless.is_some()
+            || spec
+                .use_ideal_capacity
+                .unwrap_or(time.step_s >= IDEAL_CAPACITY_STEP_S);
         if !use_ideal_capacity && time.step_s >= MAX_THERMOSTAT_STEP_S {
             return Err(DwellingError::InvalidRequest(format!(
                 "`{}` cannot run under thermostat control at a time step of {} s; use ideal capacity",
@@ -303,13 +403,13 @@ impl WaterHeater {
                 spec.name.clone(),
                 EndUse::WaterHeating,
                 u64::from(time.step_s),
-                RESISTANCE_MODES,
+                if on_off { ON_OFF } else { RESISTANCE_MODES },
                 spec.min_on_s,
                 spec.min_off_s,
                 zip_data(spec.zip, &spec.name),
                 options.zip_assignment,
             ),
-            modes: RESISTANCE,
+            modes: if on_off { GAS } else { RESISTANCE },
             tank,
             step_s,
             use_ideal_capacity,
@@ -325,9 +425,19 @@ impl WaterHeater {
             setpoint_ramp_rate: spec.max_setpoint_ramp_rate_c_per_min,
             deadband_k: spec.deadband_k.unwrap_or(DEFAULT_WATER_HEATER_DEADBAND_K),
             max_power_kw: spec.max_power_kw,
-            duty_cycle: vec![0.0, 0.0, 1.0],
-            duty_order: vec![RESISTANCE.upper, RESISTANCE.lower, RESISTANCE.off],
+            duty_cycle: if on_off {
+                vec![0.0, 1.0]
+            } else {
+                vec![0.0, 0.0, 1.0]
+            },
+            duty_order: if on_off {
+                vec![GAS.lower, GAS.off]
+            } else {
+                vec![RESISTANCE.upper, RESISTANCE.lower, RESISTANCE.off]
+            },
             heat_pump: None,
+            gas,
+            tankless,
             schedule: Columns::new(schedule, time.steps, &spec.name)?,
             scheduled_setpoint: None,
             scheduled_deadband: None,
@@ -363,7 +473,7 @@ impl WaterHeater {
             min_off_s: spec.min_off_s,
         };
         // A heat pump water heater has twelve tank nodes unless told otherwise.
-        let mut heater = Self::build(&resistance, 12, time, schedule, options)?;
+        let mut heater = Self::build(&resistance, 12, time, schedule, options, None, None)?;
         let n = heater.tank.n_nodes();
         let nodes = match n {
             1 => vec![1.0],
@@ -498,6 +608,20 @@ impl WaterHeater {
         self.heat_pump.as_ref().map(|hp| hp.capacity_w)
     }
 
+    /// Whether the heater burns gas.
+    pub fn is_gas(&self) -> bool {
+        self.gas.is_some()
+            || self
+                .tankless
+                .is_some_and(|tankless| tankless.gas_parasitic_kw.is_some())
+    }
+
+    /// Whether the heater needs electricity; a gas heater with an energy
+    /// factor below 0.7 does not, and keeps running without a grid.
+    pub fn is_electric(&self) -> bool {
+        self.gas.is_none_or(|gas| gas.is_electric)
+    }
+
     /// Seconds the heater has spent in its mode, counted as OCHRE counts them.
     pub fn time_in_mode_s(&self) -> u64 {
         self.core.time_in_mode_s
@@ -567,6 +691,11 @@ impl WaterHeater {
             .as_ref()
             .map_or(1.0, |hp| 1.0 - hp.lost_heat_fraction);
         self.sensible_gain_w += self.tank.heat_loss_w() * kept;
+        if let Some(gas) = &self.gas {
+            // The burner's own losses leave through the flue, and a part of
+            // the tank's with them.
+            self.sensible_gain_w = self.tank.heat_loss_w() * gas.skin_loss_frac;
+        }
         self.core.run_zip(voltage);
         Ok(())
     }
@@ -701,6 +830,20 @@ impl WaterHeater {
             hp.er_only_mode = ambient < HEAT_PUMP_AMBIENT_C.0 || ambient > HEAT_PUMP_AMBIENT_C.1;
         }
         self.update_setpoint();
+        if self.tankless.is_some() {
+            // `TanklessWaterHeater.update_internal_control`: the water is at
+            // the setpoint, and the heater makes up what the draw takes.
+            self.tank.set_temperature(self.upper, self.setpoint_c);
+            let heat = (-self.tank.redraw()[0]).max(0.0);
+            if let Some(tankless) = &mut self.tankless {
+                tankless.heat_from_draw_w = heat;
+            }
+            return Ok(Some(if heat > 0.0 {
+                self.modes.lower
+            } else {
+                self.modes.off
+            }));
+        }
         if !self.use_ideal_capacity {
             return Ok(self.run_thermostat_control(false));
         }
@@ -742,6 +885,17 @@ impl WaterHeater {
     /// heater: the share of the step each heat source runs.
     fn solve_ideal_capacity(&mut self) -> Result<(), DwellingError> {
         let modes = self.modes;
+        if self.gas.is_some() {
+            // `WaterHeater.solve_ideal_capacity`: one heat source brings the
+            // tank down to it to the setpoint.
+            self.tank.update_model(None)?;
+            let off = self.tank.next_temperatures().to_vec();
+            let desired = self.heat_to(self.setpoint_c, &off, self.lower);
+            let duty = (desired / self.capacity_rated_w).clamp(0.0, 1.0);
+            self.duty_cycle = vec![duty, 1.0 - duty];
+            self.duty_order = vec![modes.lower, modes.off];
+            return Ok(());
+        }
         let heat_pump_runs = self.heat_pump.as_ref().is_some_and(|hp| !hp.er_only_mode);
         if !heat_pump_runs {
             // Run the tank with the heater off to see where it would end up,
@@ -845,6 +999,16 @@ impl WaterHeater {
             (temperatures[self.lower] + temperatures[self.lower - 1]) / 2.0
         };
         let threshold = self.setpoint_c - self.deadband_k;
+        if self.gas.is_some() {
+            // `WaterHeater.run_thermostat_control`: one thermostat.
+            return if t_lower < threshold {
+                Some(modes.lower)
+            } else if t_lower > self.setpoint_c {
+                Some(modes.off)
+            } else {
+                None
+            };
+        }
         let upper_on = self.core.mode == modes.upper;
         if t_upper < threshold || (upper_on && t_upper < self.setpoint_c) {
             return Some(modes.upper);
@@ -881,6 +1045,44 @@ impl WaterHeater {
     /// the electric power it takes.
     fn calculate_power_and_heat(&mut self) -> Vec<f64> {
         let modes = self.modes;
+        if let Some(mut tankless) = self.tankless {
+            // `TanklessWaterHeater.calculate_power_and_heat`.
+            let power_kw = tankless.heat_from_draw_w / self.efficiency / 1000.0;
+            if let Some(max_power) = self
+                .max_power_kw
+                .filter(|max| *max != 0.0 && power_kw > *max)
+            {
+                tankless.heat_from_draw_w *= max_power / power_kw;
+            }
+            self.delivered_heat_w = if self.core.mode == modes.off {
+                0.0
+            } else if tankless.heat_from_draw_w > self.capacity_rated_w {
+                // The setpoint is out of reach: the water leaves colder for
+                // this step, and the tank reports what that leaves unmet.
+                let t_set = self.setpoint_c;
+                let t_mains = self.tank.mains_temperature_c();
+                let t_outlet = t_mains
+                    + (t_set - t_mains) * (self.capacity_rated_w / tankless.heat_from_draw_w);
+                self.tank.set_temperature(0, t_outlet);
+                self.tank.redraw();
+                self.tank.set_temperature(0, t_set);
+                self.capacity_rated_w
+            } else {
+                tankless.heat_from_draw_w
+            };
+            self.tankless = Some(tankless);
+            let power_kw = self.delivered_heat_w / self.efficiency / 1000.0;
+            match tankless.gas_parasitic_kw {
+                Some(parasitic_kw) => {
+                    self.core.gas_therms_per_hour = power_kw * KWH_TO_THERMS;
+                    // Constant, also while the burner is off.
+                    self.core.electric_kw = parasitic_kw;
+                }
+                None => self.core.electric_kw = power_kw,
+            }
+            self.sensible_gain_w = 0.0;
+            return vec![self.delivered_heat_w];
+        }
         let wet_bulb = self.wet_bulb_c;
         // The heat pump's capacity and efficiency follow the air around it
         // and the water at its condenser.
@@ -916,8 +1118,14 @@ impl WaterHeater {
             self.delivered_heat_w *= ratio;
             power_kw = max_power;
         }
-        self.core.electric_kw = power_kw;
-        self.sensible_gain_w = power_kw * 1000.0 - self.delivered_heat_w;
+        if self.gas.is_some() {
+            // All the burner's losses are vented.
+            self.core.gas_therms_per_hour = power_kw * KWH_TO_THERMS;
+            self.sensible_gain_w = 0.0;
+        } else {
+            self.core.electric_kw = power_kw;
+            self.sensible_gain_w = power_kw * 1000.0 - self.delivered_heat_w;
+        }
 
         if let (Some(hp), Some(heat_pump_mode)) = (&mut self.heat_pump, modes.heat_pump) {
             // Power and gains of a heat pump water heater, in place of the above.

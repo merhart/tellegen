@@ -59,6 +59,14 @@ impl Device {
                 WaterHeater::new_heat_pump(spec, time, schedule, options)
                     .map(|heater| Device::WaterHeater(Box::new(heater)))
             }
+            EquipmentSpec::GasWaterHeater(spec) => {
+                WaterHeater::new_gas(spec, time, schedule, options)
+                    .map(|heater| Device::WaterHeater(Box::new(heater)))
+            }
+            EquipmentSpec::TanklessWaterHeater(spec) => {
+                WaterHeater::new_tankless(spec, time, schedule, options)
+                    .map(|heater| Device::WaterHeater(Box::new(heater)))
+            }
             EquipmentSpec::Battery(spec) => Battery::new(spec, time, schedule, options)
                 .map(|battery| Device::Battery(Box::new(battery))),
             EquipmentSpec::ElectricVehicle(spec) => ElectricVehicle::new(spec, time, options)
@@ -108,8 +116,8 @@ impl Device {
     pub fn is_electric(&self) -> bool {
         match self {
             Device::Scheduled(d) => d.is_electric(),
-            Device::WaterHeater(_)
-            | Device::Battery(_)
+            Device::WaterHeater(d) => d.is_electric(),
+            Device::Battery(_)
             | Device::ElectricVehicle(_)
             | Device::Pv(_)
             | Device::EventBased(_)
@@ -120,12 +128,12 @@ impl Device {
     pub fn is_gas(&self) -> bool {
         match self {
             Device::Scheduled(d) => d.is_gas(),
-            Device::WaterHeater(_)
-            | Device::Battery(_)
+            Device::WaterHeater(d) => d.is_gas(),
+            Device::Hvac(d) => d.is_gas(),
+            Device::Battery(_)
             | Device::ElectricVehicle(_)
             | Device::Pv(_)
             | Device::EventBased(_) => false,
-            Device::Hvac(d) => d.is_gas(),
         }
     }
 

@@ -28,8 +28,9 @@
 //! update with its handling of a dead grid and of control signals, and the
 //! state-space and RC network models ([`model`]) that battery temperature
 //! and the envelope are built from, the stratified water tank
-//! ([`model::StratifiedWaterModel`]), the electric resistance and the heat
-//! pump water heater with their thermostat and ideal-capacity control, the battery with
+//! ([`model::StratifiedWaterModel`]), the electric resistance, heat pump,
+//! gas and tankless water heaters with their thermostat and ideal-capacity
+//! control, the battery with
 //! self-consumption, state of charge limits and capacity fade, the electric
 //! vehicle that charges during parking events the caller gives, the PV
 //! system behind its inverter, with its power given, and the appliances
@@ -116,9 +117,9 @@ pub use hvac::{BackupSpec, Hvac, HvacKind, HvacSpec, TwoSpeedControl};
 pub use pv::Pv;
 pub use request::{
     BatteryEfficiency, BatterySpec, ChargingLevel, DwellingSpec, ElectricResistanceWaterHeaterSpec,
-    ElectricVehicleSpec, EquipmentSpec, EventLoadSpec, HeatPumpWaterHeaterSpec, ModelOptions,
-    ParkingEvent, PvSpec, ScheduledLoadSpec, TimeGrid, VehicleType, VoltageInput, WaterTankSpec,
-    ZipChoice,
+    ElectricVehicleSpec, EquipmentSpec, EventLoadSpec, GasWaterHeaterSpec, HeatPumpWaterHeaterSpec,
+    ModelOptions, ParkingEvent, PvSpec, ScheduledLoadSpec, TanklessWaterHeaterSpec, TimeGrid,
+    VehicleType, VoltageInput, WaterTankSpec, ZipChoice,
 };
 pub use schedule::ScheduleTable;
 pub use scheduled::ScheduledLoad;

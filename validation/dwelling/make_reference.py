@@ -53,6 +53,7 @@ from ochre.Equipment import (
 )
 import psychrolib
 from ochre.Models import OneNodeWaterModel, RCModel, StratifiedWaterModel, TwoNodeWaterModel
+from ochre.Models.StateSpaceModel import ModelException
 from ochre.Models.Humidity import HumidityModel
 from ochre.Models.Envelope import Boundary, Envelope
 from ochre.utils import default_input_path, load_csv, load_hpxml, load_schedule
@@ -60,7 +61,12 @@ import ochre.utils.envelope as envelope_utils
 import ochre.utils.equipment as equipment_utils
 from ochre.Equipment import EQUIPMENT_BY_NAME
 from ochre.Equipment.HVAC import HVAC, DynamicHVAC
-from ochre.Equipment.WaterHeater import WaterHeater
+from ochre.Equipment.WaterHeater import (
+    GasTanklessWaterHeater,
+    GasWaterHeater,
+    TanklessWaterHeater,
+    WaterHeater,
+)
 from ochre.utils.units import convert
 
 START = dt.datetime(2018, 1, 1)
@@ -875,7 +881,7 @@ def water_heater_run(
         verbosity=9,
         save_results=False,
         save_ebm_results=True,
-        **ZIP[cls.name],
+        **ZIP.get(cls.name, {}),
         **properties,
     )
     initial = eq.model.states.tolist()
@@ -885,15 +891,23 @@ def water_heater_run(
     eq.warn = lambda *msg: warned.append(msg)
     eq.model.warn = lambda *msg: warned.append(msg)
     rows = []
+    stopped = None
     for i in range(steps):
         signal = dict(control[i]) if control and control[i] is not None else None
-        if dead_grid is None:
-            results = eq.update(control_signal=signal)
-        else:
-            eq.update_inputs()
-            eq.current_schedule["Voltage (-)"] = 0.0 if i in dead_grid else 1.0
-            eq.update_model(signal)
-            results = eq.update_results()
+        try:
+            if dead_grid is None:
+                results = eq.update(control_signal=signal)
+            else:
+                eq.update_inputs()
+                eq.current_schedule["Voltage (-)"] = 0.0 if i in dead_grid else 1.0
+                eq.update_model(signal)
+                results = eq.update_results()
+        except ModelException as error:
+            # OCHRE stops the run. The schedule is kept up to this step.
+            stopped = {"step": i, "message": str(error)}
+            schedule = {column: values[: i + 1] for column, values in schedule.items()}
+            control = control[: i + 1] if control else control
+            break
         rows.append({**water_heater_row(eq), "ebm": ebm_values(results, eq.end_use)})
     out = columns(rows)
     out["mode_cycles"] = dict(eq.mode_cycles)
@@ -904,11 +918,14 @@ def water_heater_run(
         "step_s": step_s,
         "properties": properties,
         "use_ideal_capacity": use_ideal,
+        "class": cls.name,
+        "is_electric": bool(eq.is_electric),
         "initial_states": initial,
         "schedule": schedule,
         "control": control,
         "dead_grid_steps": sorted(dead_grid) if dead_grid is not None else None,
         "warnings": len(warned),
+        "stopped": stopped,
         "outputs": out,
     }
 
@@ -1002,6 +1019,115 @@ def case_water_heaters():
             "Electric resistance water heaters; each run names how it was driven.",
         ),
         "runs": runs,
+    }
+
+
+def case_gas_water_heaters():
+    base = {
+        "Tank Volume (L)": 151.4,
+        "Tank Height (m)": 1.3,
+        "UA (W/K)": 4.3,
+        "Setpoint Temperature (C)": 51.67,
+        "Capacity (W)": 9000.0,
+        "Efficiency (-)": 0.78,
+        "Energy Factor (-)": 0.62,
+    }
+    run = lambda *args, **kwargs: water_heater_run(*args, cls=GasWaterHeater, **kwargs)
+    return {
+        "meta": meta(
+            "gas_water_heaters",
+            "public",
+            "OCHRE's GasWaterHeater with scheduled draws: one burner behind one thermostat or at ideal "
+            "capacity. Runs with a dead grid write the voltage into the heater's schedule.",
+        ),
+        "runs": [
+            run(
+                "two_nodes_thermostat", 61, 60, 300, base, 12.0, 8.0,
+                "The default gas heater: two nodes, one thermostat, a standing pilot (energy factor "
+                "below 0.7), so it needs no electricity.",
+            ),
+            run(
+                "twelve_nodes_thermostat", 62, 60, 240,
+                {**base, "water_nodes": 12, "Energy Factor (-)": 0.75,
+                 "Water Heating Minimum On Time": 2, "Water Heating Minimum Off Time": 1},
+                9.0, 6.0,
+                "Twelve nodes, the thermostat on the mean of two of them, minimum on and off times.",
+            ),
+            run(
+                "two_nodes_ideal_10min", 63, 600, 150, {**base, "Energy Factor (-)": 0.82}, 9.0, 6.0,
+                "Ideal capacity at a ten-minute step for a condensing heater.",
+            ),
+            run(
+                "one_node_ideal_15min", 64, 900, 96, {**base, "water_nodes": 1}, 4.0, 2.5,
+                "One node at ideal capacity, solved from the tank model.",
+            ),
+            run(
+                "external_control_and_limits", 65, 60, 300,
+                {**base, "Max Power (kW)": 9.0, "Max Tank Temperature (C)": 54.0,
+                 "Max Setpoint Ramp Rate (C/min)": 0.3},
+                12.0, 8.0,
+                "External setpoint, deadband, maximum power and load fraction.",
+                control_keys={
+                    "Setpoint": (46.0, 57.0),
+                    "Deadband": (3.0, 8.0),
+                    "Max Power": (5.0, 13.0),
+                    "Load Fraction": (0.0, 1.0),
+                },
+            ),
+            run(
+                "dead_grid", 66, 60, 200, {**base, "Energy Factor (-)": 0.75}, 12.0, 8.0,
+                "A voltage of zero in the heater's own schedule switches it off, whatever it needs.",
+                dead_grid=set(range(40, 70)) | set(range(120, 135)),
+            ),
+        ],
+    }
+
+
+def case_tankless_water_heaters():
+    # OCHRE's water model asks for a tank volume before the ideal model replaces it.
+    base = {"Setpoint Temperature (C)": 51.67, "Tank Volume (L)": 10.0}
+    electric = lambda *args, **kwargs: water_heater_run(*args, cls=TanklessWaterHeater, **kwargs)
+    gas = lambda *args, **kwargs: water_heater_run(*args, cls=GasTanklessWaterHeater, **kwargs)
+    return {
+        "meta": meta(
+            "tankless_water_heaters",
+            "public",
+            "OCHRE's TanklessWaterHeater and GasTanklessWaterHeater with scheduled draws, behind its "
+            "IdealWaterModel. Runs with a dead grid write the voltage into the heater's schedule.",
+        ),
+        "runs": [
+            electric(
+                "electric_1min", 71, 60, 300, base, 12.0, 8.0,
+                "The default electric tankless heater: 20 kW, which the larger draws exceed.",
+            ),
+            electric(
+                "electric_small_10min", 72, 600, 144,
+                {**base, "Capacity (W)": 9000.0, "Efficiency (-)": 0.98, "Mixed Delivery Temperature (C)": 38.0},
+                6.0, 4.0,
+                "A small heater at a ten-minute step with fixtures that mix down to 38 degrees C.",
+            ),
+            electric(
+                "electric_external_control", 73, 60, 300,
+                {**base, "Max Power (kW)": 15.0, "Max Tank Temperature (C)": 54.0,
+                 "Water Heating Minimum On Time": 2},
+                10.0, 6.0,
+                "External setpoint, maximum power and load fraction, and a minimum on time.",
+                control_keys={"Setpoint": (44.0, 57.0), "Max Power": (6.0, 22.0), "Load Fraction": (0.0, 1.0)},
+            ),
+            gas(
+                "gas_1min", 74, 60, 300,
+                {**base, "Capacity (W)": 30000.0, "Efficiency (-)": 0.82, "Parasitic Power (W)": 65.0},
+                12.0, 8.0,
+                "A gas-fired tankless heater: gas for the heat, constant electric power beside it.",
+            ),
+            gas(
+                "gas_dead_grid", 75, 60, 200,
+                {**base, "Capacity (W)": 18000.0, "Efficiency (-)": 0.92, "Parasitic Power (W)": 40.0},
+                12.0, 8.0,
+                "With a voltage of zero the burner stops and the electric power is zero.",
+                dead_grid=set(range(40, 70)) | set(range(120, 135)),
+            ),
+        ],
     }
 
 
@@ -2937,6 +3063,8 @@ def case_zip_table():
 
 CASES = [
     case_coil,
+    case_tankless_water_heaters,
+    case_gas_water_heaters,
     case_dwelling,
     case_hvac,
     case_envelope,

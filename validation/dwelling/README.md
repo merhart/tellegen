@@ -98,6 +98,20 @@ OCHRE dependency; it is in `requirements.lock` for this purpose only.
   sub-models, and `WaterHeater` adds the tank's heat loss to its gains after.
   The zone gets the gains without the tank's loss; "Water Heating Total
   Sensible Heat Gain (W)" reports them with it.
+- **A tankless water heater gives hot water while it is off.**
+  `TanklessWaterHeater` stands on `IdealWaterModel`, a node of 1000 L that it
+  sets to the setpoint at every step. With the heater off by a load fraction
+  of 0, a minimum off time or a dead grid, or limited by "Max Power", the
+  water is still delivered at the setpoint, no unmet load is reported, and
+  the next step starts at the setpoint again. `tankless_water_heaters.json`,
+  run `gas_dead_grid`, delivers 4.5 kWh with the burner off.
+- **A tankless water heater stops the simulation when it is too small.** The
+  tank's inputs are computed before the heater resets the tank and computes
+  the draw again, and the two disagree whenever the heater cannot follow the
+  draw. Beyond 1 kW the tank raises "Error in calculating heat loss": for a
+  draw more than 1 kW above the capacity (run `electric_small_10min`), or a
+  setpoint raised during a draw (run `electric_external_control`). It also
+  needs a "Tank Volume (L)", which it then ignores.
 - **A load fraction of 0 does not switch heating off.** `HVAC.update_external_control`
   turns "Load Fraction" 0 into an external capacity of 0, which only the ideal
   capacity algorithm reads. Equipment behind a thermostat ignores the signal.
@@ -148,12 +162,14 @@ within 1e-10 and heat flows within 1e-8 at every step. The largest differences
 seen are 2e-12 and 2e-9. The heat injected into each node is decided by
 `make_reference.py` from OCHRE's own temperatures and replayed as recorded.
 
-The water heaters, resistance and heat pump, are compared in
+The water heaters, resistance, heat pump, gas and tankless, are compared in
 `tests/ochre_water_heater.rs` and, inside a dwelling, in
 `tests/ochre_dwelling.rs`. Modes, the time in each mode and the
 number of warnings must be equal; temperatures, duty cycles and power must
 agree within 1e-10 and heat flows within 1e-8. The largest differences seen
-are 7e-12 and 3e-11.
+are 7e-12 and 3e-11. Where OCHRE stops a run with an error, the reference
+records the step, and the test requires an error from the crate at that step
+and agreement up to it.
 
 The batteries are compared in `tests/ochre_battery.rs` and, inside a dwelling
 with grid outages, in `tests/ochre_dwelling.rs`. Every quantity must agree

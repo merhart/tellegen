@@ -8,8 +8,8 @@ use tellegen_dwelling::envelope::{
     OccupancySpec, ZoneName, ZoneSpec,
 };
 use tellegen_dwelling::{
-    BackupSpec, ElectricResistanceWaterHeaterSpec, HeatPumpWaterHeaterSpec, HvacKind, HvacSpec,
-    ScheduleTable, TwoSpeedControl, WaterTankSpec,
+    BackupSpec, ElectricResistanceWaterHeaterSpec, GasWaterHeaterSpec, HeatPumpWaterHeaterSpec,
+    HvacKind, HvacSpec, ScheduleTable, TanklessWaterHeaterSpec, TwoSpeedControl, WaterTankSpec,
 };
 use tellegen_dwelling::{Control, ZipChoice, ZipModel};
 
@@ -456,6 +456,52 @@ pub fn water_heater_spec(properties: &Value) -> ElectricResistanceWaterHeaterSpe
         .and_then(Value::as_bool);
     spec.min_on_s = whole("Water Heating Minimum On Time").unwrap_or(0) * 60;
     spec.min_off_s = whole("Water Heating Minimum Off Time").unwrap_or(0) * 60;
+    spec
+}
+
+/// A tankless water heater from OCHRE's property names; gas-fired when it
+/// has a parasitic power.
+pub fn tankless_water_heater_spec(name: &str, properties: &Value) -> TanklessWaterHeaterSpec {
+    let number = |key: &str| properties.get(key).and_then(Value::as_f64);
+    let whole = |key: &str| properties.get(key).and_then(Value::as_u64);
+    let mut spec =
+        TanklessWaterHeaterSpec::new(number("Setpoint Temperature (C)").expect("a setpoint"));
+    name.clone_into(&mut spec.name);
+    if let Some(capacity) = number("Capacity (W)") {
+        spec.capacity_w = capacity;
+    }
+    if let Some(efficiency) = number("Efficiency (-)") {
+        spec.efficiency = efficiency;
+    }
+    if let Some(max) = number("Max Tank Temperature (C)") {
+        spec.max_tank_temperature_c = max;
+    }
+    spec.gas_parasitic_power_w = number("Parasitic Power (W)");
+    spec.mixed_delivery_temperature_c = number("Mixed Delivery Temperature (C)");
+    spec.max_setpoint_ramp_rate_c_per_min = number("Max Setpoint Ramp Rate (C/min)");
+    spec.max_power_kw = number("Max Power (kW)");
+    spec.min_on_s = whole("Water Heating Minimum On Time").unwrap_or(0) * 60;
+    spec.min_off_s = whole("Water Heating Minimum Off Time").unwrap_or(0) * 60;
+    spec
+}
+
+/// A gas water heater from OCHRE's property names: the resistance heater's
+/// tank and limits, and the energy factor.
+pub fn gas_water_heater_spec(properties: &Value) -> GasWaterHeaterSpec {
+    let base = water_heater_spec(properties);
+    let energy_factor = properties["Energy Factor (-)"]
+        .as_f64()
+        .expect("an energy factor");
+    let mut spec = GasWaterHeaterSpec::new(base.tank, base.setpoint_c, energy_factor);
+    spec.deadband_k = base.deadband_k;
+    spec.capacity_w = base.capacity_w;
+    spec.efficiency = base.efficiency;
+    spec.max_tank_temperature_c = base.max_tank_temperature_c;
+    spec.max_setpoint_ramp_rate_c_per_min = base.max_setpoint_ramp_rate_c_per_min;
+    spec.max_power_kw = base.max_power_kw;
+    spec.use_ideal_capacity = base.use_ideal_capacity;
+    spec.min_on_s = base.min_on_s;
+    spec.min_off_s = base.min_off_s;
     spec
 }
 

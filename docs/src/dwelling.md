@@ -31,16 +31,16 @@ Translated so far:
 | `Zone`, `Envelope` | `envelope::Zone`, `envelope::Envelope` |
 | `calculate_shr`, `coil_ao_factor`, `coil_bypass_factor` in `utils/equipment.py` | `model::coil` |
 | `HVAC` and its classes: furnaces, boilers, baseboards, air conditioners, heat pumps | `Hvac` |
-| `WaterHeater`, `ElectricResistanceWaterHeater`, `HeatPumpWaterHeater` | `WaterHeater` |
+| `WaterHeater`, `ElectricResistanceWaterHeater`, `HeatPumpWaterHeater`, `GasWaterHeater`, `TanklessWaterHeater`, `GasTanklessWaterHeater` | `WaterHeater` |
 | `Generator`, `Battery` | `Battery` |
 | `EventBasedLoad`, `ElectricVehicle` with a given `event_schedule` | `ElectricVehicle` |
 | `PV` with a given power schedule | `Pv` |
 | `EventBasedLoad` with runs from the schedule | `EventLoad` |
 
 OCHRE samples a vehicle's parking events from charging data; here the caller
-gives them, and that sampling is not translated. Gas and tankless water heaters and gas
-generators are not translated yet. Neither is duty cycle control of a water
-heater or of heating and cooling equipment from outside.
+gives them, and that sampling is not translated. Gas generators and fuel
+cells are not translated yet. Neither is duty cycle control of a water heater
+or of heating and cooling equipment from outside.
 
 A dwelling may have an `envelope`. Then it computes its indoor temperature
 and humidity, its devices give their heat to the living space, the water
@@ -119,6 +119,14 @@ surroundings are below 7.2 or above 43.3 degrees C; `hp_only_mode` keeps them
 off. The heat pump runs for at least ten minutes once started. It takes its
 heat from the room, so its sensible gain is negative, and it draws 1 W on
 standby. It accepts the control signals of a resistance water heater.
+
+A gas water heater (`"kind": "gas_water_heater"`) is a tank with one burner
+and an `energy_factor`. Below 0.7 OCHRE takes it for a heater with a standing
+pilot that needs no electricity, and it keeps burning when the grid is dead.
+A tankless water heater (`"kind": "tankless_water_heater"`) has a `name`, a
+setpoint and a capacity of 20 kW unless given; with `gas_parasitic_power_w`
+it burns gas and draws that electric power at all times. Read what the
+comparison found about OCHRE's tankless heater before controlling one.
 
 A battery needs no field at all; every one has the default of OCHRE's battery
 parameter file (10 kWh, 5 kW, state of charge between 0.15 and 0.95):
@@ -381,6 +389,21 @@ Ten water heater runs cover thermostat and ideal-capacity control, one, two
 and twelve nodes, scheduled and external setpoints, minimum on and off times
 and a dead grid. Modes, the time in each mode and the number of warnings are
 equal; temperatures, duty cycles and power agree within 1e-10 (7e-12 seen).
+Six gas water heater runs agree within 1e-10 (1e-11 seen). Five tankless
+runs, electric and gas, agree to the last bit over the steps OCHRE completes;
+in two of them OCHRE stops with an error, and the crate stops with its own at
+the same step.
+
+OCHRE's tankless heater stands on an ideal tank of 1000 L that it resets to
+the setpoint every step. Three things follow, and the crate reproduces them.
+While the heater is off (a load fraction of 0, a minimum off time, a dead
+grid) or held back by a maximum power, the water still leaves at the
+setpoint, nothing is reported as unmet, and the heat is never paid back: in
+`tankless_water_heaters.json`, run `gas_dead_grid`, 4.5 kWh of hot water are
+delivered with the burner off. A draw that asks for more than 1 kW above the
+heater's capacity stops the run with "Error in calculating heat loss". So
+does a setpoint raised during a draw.
+
 A dwelling with a water heater and two scheduled loads is compared the same
 way, the heater's reaction to a dead grid included. Ten heat pump water
 heater runs add the heat pump's capacity, coefficient of performance and

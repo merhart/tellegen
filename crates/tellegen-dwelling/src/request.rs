@@ -583,6 +583,204 @@ impl EventLoadSpec {
     }
 }
 
+fn default_gas_water_heater_name() -> String {
+    "Gas Water Heater".to_owned()
+}
+
+/// OCHRE's `GasWaterHeater`: a tank heated by a burner at its bottom. It
+/// reads the schedule columns of the resistance heater.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct GasWaterHeaterSpec {
+    #[serde(default = "default_gas_water_heater_name")]
+    pub name: String,
+    pub tank: WaterTankSpec,
+    /// "Setpoint Temperature (C)".
+    pub setpoint_c: f64,
+    /// "Deadband Temperature (C)"; 5.56 K when absent.
+    #[serde(default)]
+    pub deadband_k: Option<f64>,
+    /// "Capacity (W)": the heat the burner gives the water.
+    #[serde(default = "default_capacity_w")]
+    pub capacity_w: f64,
+    /// "Efficiency (-)": heat to the water per heat of the gas burned.
+    #[serde(default = "default_efficiency")]
+    pub efficiency: f64,
+    /// "Energy Factor (-)". It sets the share of the tank's losses that
+    /// warms the surroundings, and below 0.7 the heater needs no
+    /// electricity and keeps running without a grid.
+    pub energy_factor: f64,
+    /// "Max Tank Temperature (C)"; 140 degrees F when absent.
+    #[serde(default = "default_max_tank_temperature_c")]
+    pub max_tank_temperature_c: f64,
+    /// "Max Setpoint Ramp Rate (C/min)".
+    #[serde(default)]
+    pub max_setpoint_ramp_rate_c_per_min: Option<f64>,
+    /// "Max Power (kW)": a limit on the gas burned, as power.
+    #[serde(default)]
+    pub max_power_kw: Option<f64>,
+    /// Burn the exact heat the tank needs each step instead of switching
+    /// with a thermostat; OCHRE's default from time steps of five minutes.
+    #[serde(default)]
+    pub use_ideal_capacity: Option<bool>,
+    /// OCHRE's "Water Heating Minimum On Time", in seconds.
+    #[serde(default)]
+    pub min_on_s: u64,
+    /// OCHRE's "Water Heating Minimum Off Time", in seconds.
+    #[serde(default)]
+    pub min_off_s: u64,
+}
+
+impl GasWaterHeaterSpec {
+    /// A heater with OCHRE's defaults around `tank`, a setpoint and an
+    /// energy factor.
+    pub fn new(tank: WaterTankSpec, setpoint_c: f64, energy_factor: f64) -> Self {
+        Self {
+            name: default_gas_water_heater_name(),
+            tank,
+            setpoint_c,
+            deadband_k: None,
+            capacity_w: default_capacity_w(),
+            efficiency: default_efficiency(),
+            energy_factor,
+            max_tank_temperature_c: default_max_tank_temperature_c(),
+            max_setpoint_ramp_rate_c_per_min: None,
+            max_power_kw: None,
+            use_ideal_capacity: None,
+            min_on_s: 0,
+            min_off_s: 0,
+        }
+    }
+
+    /// The same tank and limits as a resistance heater's description, which
+    /// the heaters share.
+    pub(crate) fn as_resistance(&self) -> ElectricResistanceWaterHeaterSpec {
+        ElectricResistanceWaterHeaterSpec {
+            name: self.name.clone(),
+            tank: self.tank.clone(),
+            setpoint_c: self.setpoint_c,
+            deadband_k: self.deadband_k,
+            capacity_w: self.capacity_w,
+            efficiency: self.efficiency,
+            max_tank_temperature_c: self.max_tank_temperature_c,
+            max_setpoint_ramp_rate_c_per_min: self.max_setpoint_ramp_rate_c_per_min,
+            max_power_kw: self.max_power_kw,
+            use_ideal_capacity: self.use_ideal_capacity,
+            zip: ZipChoice::None,
+            min_on_s: self.min_on_s,
+            min_off_s: self.min_off_s,
+        }
+    }
+}
+
+fn default_tankless_capacity_w() -> f64 {
+    20_000.0
+}
+
+/// OCHRE's `TanklessWaterHeater`, or with `gas_parasitic_power_w` its
+/// `GasTanklessWaterHeater`: water heated as it is drawn. It reads the
+/// schedule columns of the resistance heater. OCHRE names the two "Tankless
+/// Water Heater" and "Gas Tankless Water Heater".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct TanklessWaterHeaterSpec {
+    /// The equipment name, which selects the ZIP table row.
+    pub name: String,
+    /// "Setpoint Temperature (C)".
+    pub setpoint_c: f64,
+    /// "Capacity (W)": the most heat it gives the water; 20 kW when absent.
+    #[serde(default = "default_tankless_capacity_w")]
+    pub capacity_w: f64,
+    /// "Efficiency (-)".
+    #[serde(default = "default_efficiency")]
+    pub efficiency: f64,
+    /// "Parasitic Power (W)" of a gas-fired heater: electric power it draws
+    /// at all times. Its presence makes the heater gas-fired.
+    #[serde(default)]
+    pub gas_parasitic_power_w: Option<f64>,
+    /// "Mixed Delivery Temperature (C)": what fixtures mix down to.
+    #[serde(default)]
+    pub mixed_delivery_temperature_c: Option<f64>,
+    /// "Max Tank Temperature (C)": the highest setpoint a control signal can
+    /// ask for; 140 degrees F when absent.
+    #[serde(default = "default_max_tank_temperature_c")]
+    pub max_tank_temperature_c: f64,
+    /// "Max Setpoint Ramp Rate (C/min)".
+    #[serde(default)]
+    pub max_setpoint_ramp_rate_c_per_min: Option<f64>,
+    /// "Max Power (kW)".
+    #[serde(default)]
+    pub max_power_kw: Option<f64>,
+    #[serde(default)]
+    pub zip: ZipChoice,
+    /// OCHRE's "Water Heating Minimum On Time", in seconds.
+    #[serde(default)]
+    pub min_on_s: u64,
+    /// OCHRE's "Water Heating Minimum Off Time", in seconds.
+    #[serde(default)]
+    pub min_off_s: u64,
+}
+
+impl TanklessWaterHeaterSpec {
+    /// An electric tankless heater with OCHRE's defaults and a setpoint.
+    pub fn new(setpoint_c: f64) -> Self {
+        Self {
+            name: "Tankless Water Heater".to_owned(),
+            setpoint_c,
+            capacity_w: default_tankless_capacity_w(),
+            efficiency: default_efficiency(),
+            gas_parasitic_power_w: None,
+            mixed_delivery_temperature_c: None,
+            max_tank_temperature_c: default_max_tank_temperature_c(),
+            max_setpoint_ramp_rate_c_per_min: None,
+            max_power_kw: None,
+            zip: ZipChoice::Table,
+            min_on_s: 0,
+            min_off_s: 0,
+        }
+    }
+
+    /// A gas-fired tankless heater that draws `parasitic_power_w` of
+    /// electricity.
+    pub fn new_gas(setpoint_c: f64, parasitic_power_w: f64) -> Self {
+        Self {
+            name: "Gas Tankless Water Heater".to_owned(),
+            gas_parasitic_power_w: Some(parasitic_power_w),
+            ..Self::new(setpoint_c)
+        }
+    }
+
+    /// The limits a tankless heater shares with a resistance heater. The
+    /// tank is that of OCHRE's ideal water model, which stands behind it.
+    pub(crate) fn as_resistance(&self) -> ElectricResistanceWaterHeaterSpec {
+        ElectricResistanceWaterHeaterSpec {
+            name: self.name.clone(),
+            tank: WaterTankSpec {
+                volume_l: 1000.0,
+                height_m: 1.0,
+                ua_w_per_k: None,
+                heat_transfer_coefficient_w_per_m2_k: None,
+                nodes: Some(1),
+                initial_temperature_c: Some(self.setpoint_c),
+                mixed_delivery_temperature_c: self.mixed_delivery_temperature_c,
+            },
+            setpoint_c: self.setpoint_c,
+            deadband_k: None,
+            capacity_w: self.capacity_w,
+            efficiency: self.efficiency,
+            max_tank_temperature_c: self.max_tank_temperature_c,
+            max_setpoint_ramp_rate_c_per_min: self.max_setpoint_ramp_rate_c_per_min,
+            max_power_kw: self.max_power_kw,
+            use_ideal_capacity: Some(true),
+            zip: self.zip,
+            min_on_s: self.min_on_s,
+            min_off_s: self.min_off_s,
+        }
+    }
+}
+
 fn default_heat_pump_water_heater_name() -> String {
     "Heat Pump Water Heater".to_owned()
 }
@@ -738,6 +936,8 @@ pub enum EquipmentSpec {
     Scheduled(ScheduledLoadSpec),
     ElectricResistanceWaterHeater(ElectricResistanceWaterHeaterSpec),
     HeatPumpWaterHeater(HeatPumpWaterHeaterSpec),
+    GasWaterHeater(GasWaterHeaterSpec),
+    TanklessWaterHeater(TanklessWaterHeaterSpec),
     Battery(BatterySpec),
     ElectricVehicle(ElectricVehicleSpec),
     Pv(PvSpec),
@@ -752,6 +952,8 @@ impl EquipmentSpec {
             EquipmentSpec::Scheduled(spec) => &spec.name,
             EquipmentSpec::ElectricResistanceWaterHeater(spec) => &spec.name,
             EquipmentSpec::HeatPumpWaterHeater(spec) => &spec.name,
+            EquipmentSpec::GasWaterHeater(spec) => &spec.name,
+            EquipmentSpec::TanklessWaterHeater(spec) => &spec.name,
             EquipmentSpec::Battery(spec) => &spec.name,
             EquipmentSpec::ElectricVehicle(spec) => &spec.name,
             EquipmentSpec::Pv(spec) => &spec.name,
