@@ -30,8 +30,9 @@
 //! and the envelope are built from, the stratified water tank
 //! ([`model::StratifiedWaterModel`]), the electric resistance water heater
 //! with its thermostat and ideal-capacity control, the battery with
-//! self-consumption, state of charge limits and capacity fade, and the
-//! electric vehicle that charges during parking events the caller gives.
+//! self-consumption, state of charge limits and capacity fade, the electric
+//! vehicle that charges during parking events the caller gives, and the PV
+//! system behind its inverter, with its power given.
 //!
 //! # For a controller
 //!
@@ -90,6 +91,7 @@ pub mod equipment;
 pub mod error;
 pub mod ev;
 pub mod model;
+pub mod pv;
 pub mod request;
 pub mod schedule;
 pub mod scheduled;
@@ -98,13 +100,14 @@ pub mod zip;
 
 pub use battery::Battery;
 pub use dwelling::{Device, Dwelling, StepInputs, StepResult, Warning};
-pub use equipment::{Control, EndUse, EquipmentResult, EquivalentBattery};
+pub use equipment::{Control, EndUse, EquipmentResult, EquivalentBattery, InverterPriority};
 pub use error::DwellingError;
 pub use ev::ElectricVehicle;
+pub use pv::Pv;
 pub use request::{
     BatteryEfficiency, BatterySpec, ChargingLevel, DwellingSpec, ElectricResistanceWaterHeaterSpec,
-    ElectricVehicleSpec, EquipmentSpec, ModelOptions, ParkingEvent, ScheduledLoadSpec, TimeGrid,
-    VehicleType, VoltageInput, WaterTankSpec, ZipChoice,
+    ElectricVehicleSpec, EquipmentSpec, ModelOptions, ParkingEvent, PvSpec, ScheduledLoadSpec,
+    TimeGrid, VehicleType, VoltageInput, WaterTankSpec, ZipChoice,
 };
 pub use schedule::ScheduleTable;
 pub use scheduled::ScheduledLoad;

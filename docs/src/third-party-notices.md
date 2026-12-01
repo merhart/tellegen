@@ -141,7 +141,7 @@ software is MIT licensed.
 
 The dwelling load models (`crates/tellegen-dwelling`) translate the equipment
 base, the scheduled loads, the water tank and water heater, the battery, the
-electric vehicle, the
+electric vehicle, the PV inverter, the
 state-space and RC models, the dwelling update and the ZIP parameter table of
 [OCHRE](https://github.com/NREL/OCHRE) 0.9.2 into Rust. OCHRE is BSD 3-Clause
 licensed, Copyright (c) 2020 Alliance for Sustainable Energy, LLC

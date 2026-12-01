@@ -41,6 +41,7 @@ from ochre.Equipment import (
     ElectricResistanceWaterHeater,
     ElectricVehicle,
     LightingLoad,
+    PV,
     ScheduledEV,
     ScheduledLoad,
 )
@@ -1300,6 +1301,150 @@ def case_electric_vehicles():
     }
 
 
+def sun(rng, steps, step_s, peak):
+    """PV power in kW, negative: a clear-sky arc from 6 to 18 o'clock with passing clouds."""
+    hours = (np.arange(steps) * step_s / 3600) % 24
+    arc = np.clip(np.sin(np.pi * (hours - 6) / 12), 0, None)
+    clouds = 1 - 0.5 * (rng.uniform(size=steps) < 0.2) * rng.uniform(size=steps)
+    return (-np.round(peak * arc * clouds, 4)).tolist()
+
+
+def pv_signals(rng, steps):
+    """An external control signal for a PV inverter at about half of the steps."""
+    signals = []
+    for _ in range(steps):
+        if rng.uniform() < 0.5:
+            signals.append(None if rng.uniform() < 0.7 else {})
+            continue
+        signal = {}
+        kind = rng.uniform()
+        if kind < 0.2:
+            signal["P Setpoint"] = float(np.round(rng.uniform(-6.0, 2.0), 3))
+        elif kind < 0.4:
+            signal["P Curtailment (kW)"] = float(np.round(rng.uniform(-1.0, 4.0), 3))
+        elif kind < 0.6:
+            signal["P Curtailment (%)"] = float(np.round(rng.uniform(-10.0, 120.0), 2))
+        kind = rng.uniform()
+        if kind < 0.35:
+            signal["Q Setpoint"] = float(np.round(rng.uniform(-5.0, 5.0), 3))
+        elif kind < 0.7:
+            sign = 1.0 if rng.uniform() < 0.5 else -1.0
+            signal["Power Factor"] = float(sign * np.round(rng.uniform(0.6, 1.0), 3))
+        if rng.uniform() < 0.1:
+            signal["Priority"] = str(rng.choice(["Watt", "Var", "CPF"]))
+        signals.append(signal)
+    return signals
+
+
+def pv_run(name, seed, step_s, steps, description, power, controlled=False, dead_grid=None, **kwargs):
+    """Step one OCHRE PV system whose power is given in its schedule."""
+    rng = np.random.default_rng(seed + 2000)
+    time_res = dt.timedelta(seconds=step_s)
+    control = pv_signals(rng, steps) if controlled else None
+    # The warning about a positive schedule comes while the system is built.
+    warned = []
+    warn = PV.warn
+    PV.warn = lambda self, *msg: warned.append(msg)
+    try:
+        eq = PV(
+            start_time=START,
+            time_res=time_res,
+            duration=time_res * steps,
+            schedule=pd.DataFrame({"PV (kW)": power}, index=pd.date_range(START, periods=steps, freq=time_res)),
+            verbosity=9,
+            save_results=False,
+            # OCHRE asks for these even though only its PVWatts run uses them.
+            tilt=30,
+            azimuth=0,
+            **kwargs,
+        )
+        built_with_warnings = len(warned)
+        rows = []
+        for i in range(steps):
+            signal = dict(control[i]) if control and control[i] is not None else None
+            if dead_grid is None:
+                eq.update(control_signal=signal)
+            else:
+                eq.update_inputs()
+                eq.current_schedule["Voltage (-)"] = 0.0 if i in dead_grid else 1.0
+                eq.update_model(signal)
+                eq.update_results()
+            rows.append(
+                {
+                    **equipment_row(eq),
+                    "p_set_point": float(eq.p_set_point),
+                    "q_set_point": float(eq.q_set_point),
+                }
+            )
+    finally:
+        PV.warn = warn
+    return {
+        "name": name,
+        "description": description,
+        "drive": "public" if dead_grid is None else "injected_voltage",
+        "step_s": step_s,
+        "arguments": kwargs,
+        "capacity": float(eq.capacity),
+        "inverter_capacity": float(eq.inverter_capacity),
+        "power": power,
+        "control": control,
+        "dead_grid_steps": sorted(dead_grid) if dead_grid is not None else None,
+        "warnings_when_built": built_with_warnings,
+        "warnings": len(warned),
+        "outputs": columns(rows),
+    }
+
+
+def case_pv():
+    rng = np.random.default_rng(80)
+    steps = 288
+    runs = [
+        pv_run(
+            "inverter_clipping", 81, 300, steps,
+            "Generation above the inverter's rating is clipped.",
+            sun(rng, steps, 300, 6.5), capacity=6.0, inverter_capacity=5.0,
+        ),
+        pv_run(
+            "capacity_from_schedule", 82, 300, steps,
+            "No capacity given: OCHRE takes the largest generation in the schedule.",
+            sun(rng, steps, 300, 4.2), controlled=True,
+        ),
+        pv_run(
+            "control_var_priority", 83, 300, steps,
+            "Curtailment, reactive power and priority changes; reactive power first by default.",
+            sun(rng, steps, 300, 6.0), controlled=True, capacity=6.0, inverter_capacity=4.0,
+        ),
+        pv_run(
+            "control_watt_priority_no_minimum_power_factor", 84, 300, steps,
+            "Active power first, with no minimum power factor.",
+            sun(rng, steps, 300, 6.0), controlled=True, capacity=6.0, inverter_capacity=4.5,
+            inverter_priority="Watt", inverter_min_pf=None,
+        ),
+        pv_run(
+            "control_constant_power_factor_priority", 85, 300, steps,
+            "Both reduced by the same ratio, with a minimum power factor of 0.9.",
+            sun(rng, steps, 300, 6.0), controlled=True, capacity=6.0, inverter_capacity=4.5,
+            inverter_priority="CPF", inverter_min_pf=0.9,
+        ),
+        pv_run(
+            "positive_schedule", 86, 300, steps,
+            "A schedule given as positive generation is reversed, with a warning.",
+            [-v for v in sun(rng, steps, 300, 5.0)], controlled=True, capacity=5.0,
+        ),
+        pv_run(
+            "dead_grid_minimum_times", 87, 300, steps,
+            "A voltage of zero switches the inverter off; minimum on and off times.",
+            sun(rng, steps, 300, 5.0), capacity=5.0,
+            dead_grid=set(range(120, 150)) | {170},
+            **{"PV Minimum On Time": 20, "PV Minimum Off Time": 15},
+        ),
+    ]
+    return {
+        "meta": meta("pv", "public", "PV systems with their power given; each run names how it was driven."),
+        "runs": runs,
+    }
+
+
 def harness_dwelling(name, steps, step, equipment):
     """A `Dwelling` holding `equipment` and no envelope, built without `Dwelling.__init__`."""
     dwelling = object.__new__(Dwelling)
@@ -1527,6 +1672,98 @@ def case_dwelling_harness_battery():
     }
 
 
+def case_dwelling_harness_pv_battery():
+    steps = 288
+    step = dt.timedelta(minutes=5)
+    name = "harness"
+    rng = np.random.default_rng(91)
+    schedule = {"PV (kW)": sun(rng, steps, 300, 5.5)}
+    for column, high in [("MELs (kW)", 2.5), ("Indoor Lighting (kW)", 0.6)]:
+        values = np.round(rng.uniform(0.0, high, steps), 4)
+        values[rng.uniform(size=steps) < 0.15] = 0.0
+        schedule[column] = values.tolist()
+
+    # An outage at night, one around noon and one in the evening.
+    voltage = [1.0] * steps
+    for i in list(range(20, 30)) + list(range(140, 160)) + list(range(230, 250)):
+        voltage[i] = 0.0
+    voltage = [None if v and rng.uniform() < 0.1 else v for v in voltage]
+
+    pv_control = pv_signals(rng, steps)
+    control = []
+    for i, signal in enumerate(pv_control):
+        if signal and voltage[i] != 0.0 and rng.uniform() < 0.4:
+            # By end use on even steps, by device name on odd ones.
+            control.append({"PV": signal})
+        elif rng.uniform() < 0.05:
+            control.append({"Battery": {"Max Export Limit": float(np.round(rng.uniform(0.0, 3.0), 2))}})
+        else:
+            control.append(None if rng.uniform() < 0.5 else {})
+
+    index = pd.date_range(START, periods=steps, freq=step)
+    common = dict(
+        main_sim_name=name,
+        start_time=START,
+        time_res=step,
+        duration=step * steps,
+        schedule=pd.DataFrame(schedule, index=index),
+        verbosity=9,
+        save_results=False,
+    )
+    pv_arguments = {"capacity": 5.5, "inverter_capacity": 5.0}
+    battery_arguments = {
+        "self_consumption_mode": True,
+        "charge_solar_only": True,
+        "capacity_kwh": 8.0,
+        "soc_init": 0.4,
+        "export_limit": 1.0,
+    }
+    equipment = [
+        ScheduledLoad(name="MELs", **common, **ZIP["MELs"]),
+        PV(**common, tilt=30, azimuth=0, **pv_arguments),
+        LightingLoad(name="Indoor Lighting", **common),
+        Battery(**common, save_ebm_results=True, **battery_arguments),
+    ]
+    dwelling = harness_dwelling(name, steps, step, equipment)
+    pv, battery = equipment[1], equipment[3]
+    warned = []
+    for eq in (pv, battery):
+        eq.warn = lambda *msg: warned.append(msg)
+
+    rows, battery_rows, pv_rows = [], [], []
+    for i in range(steps):
+        inputs = {} if voltage[i] is None else {"Voltage (-)": voltage[i]}
+        signal = None if control[i] is None else {k: dict(v) for k, v in control[i].items()}
+        results = dwelling.update(control_signal=signal, schedule_inputs=inputs)
+        rows.append({k: plain(v) for k, v in results.items() if k != "Time"})
+        battery_rows.append({**battery_row(battery), "ebm": ebm_values(results, "Battery")})
+        pv_rows.append(
+            {**equipment_row(pv), "p_set_point": float(pv.p_set_point), "q_set_point": float(pv.q_set_point)}
+        )
+
+    return {
+        "meta": meta(
+            "dwelling_harness_pv_battery",
+            "dwelling_harness",
+            "OCHRE's Dwelling update methods over two scheduled loads, a PV system under control and "
+            "a battery in self-consumption that charges from PV only, through three outages.",
+        ),
+        "time": {"step_s": 300, "steps": steps},
+        "equipment_order": [eq.name for eq in equipment],
+        "pv_arguments": pv_arguments,
+        "battery_arguments": battery_arguments,
+        "schedule": schedule,
+        "voltage": voltage,
+        "control": control,
+        "warnings": len(warned),
+        "outputs": {
+            "dwelling": columns(rows),
+            "battery": columns(battery_rows),
+            "pv": columns(pv_rows),
+        },
+    }
+
+
 def case_zip_table():
     return {
         "meta": meta(
@@ -1544,6 +1781,7 @@ CASES = [
     case_water_heaters,
     case_batteries,
     case_electric_vehicles,
+    case_pv,
     case_zip_table,
     case_scheduled_mels,
     case_scheduled_public_voltage,
@@ -1554,6 +1792,7 @@ CASES = [
     case_dwelling_harness,
     case_dwelling_harness_water_heater,
     case_dwelling_harness_battery,
+    case_dwelling_harness_pv_battery,
 ]
 
 

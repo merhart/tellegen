@@ -162,7 +162,7 @@ pub fn check_storage(
 
 /// One of OCHRE's control dictionaries; `null` and `{}` are both no signal.
 pub fn control(value: &Value) -> Option<Control> {
-    const KEYS: [&str; 14] = [
+    const KEYS: [&str; 19] = [
         "Load Fraction",
         "P Setpoint",
         "Gas Setpoint",
@@ -177,6 +177,11 @@ pub fn control(value: &Value) -> Option<Control> {
         "Max Export Limit",
         "SOC Rate",
         "Delay",
+        "P Curtailment (kW)",
+        "P Curtailment (%)",
+        "Q Setpoint",
+        "Power Factor",
+        "Priority",
     ];
     let map = value.as_object()?;
     // A key with `null` is one OCHRE reads as absent.
@@ -202,6 +207,18 @@ pub fn control(value: &Value) -> Option<Control> {
         delay_steps: map.get("Delay").and_then(|delay| match delay {
             Value::Bool(delay) => Some(u32::from(*delay)),
             other => other.as_u64().map(|n| u32::try_from(n).expect("u32")),
+        }),
+        p_curtailment_kw: field("P Curtailment (kW)"),
+        p_curtailment_pct: field("P Curtailment (%)"),
+        q_setpoint_kvar: field("Q Setpoint"),
+        power_factor: field("Power Factor"),
+        inverter_priority: map.get("Priority").map(|priority| {
+            match priority.as_str().expect("a priority") {
+                "Watt" => tellegen_dwelling::InverterPriority::Watt,
+                "Var" => tellegen_dwelling::InverterPriority::Var,
+                "CPF" => tellegen_dwelling::InverterPriority::Cpf,
+                other => panic!("unknown priority {other}"),
+            }
         }),
     })
 }

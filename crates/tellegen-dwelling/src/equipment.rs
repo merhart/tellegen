@@ -17,6 +17,8 @@ pub enum EndUse {
     WaterHeating,
     /// OCHRE's "EV".
     Ev,
+    /// OCHRE's "PV".
+    Pv,
     Battery,
     Lighting,
     Other,
@@ -28,11 +30,27 @@ impl EndUse {
         match self {
             EndUse::WaterHeating => "Water Heating",
             EndUse::Ev => "EV",
+            EndUse::Pv => "PV",
             EndUse::Battery => "Battery",
             EndUse::Lighting => "Lighting",
             EndUse::Other => "Other",
         }
     }
+}
+
+/// What a PV inverter gives up first when its rating is exceeded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum InverterPriority {
+    /// OCHRE's "Var", its default: reactive power is served first and active
+    /// power takes what is left.
+    #[default]
+    Var,
+    /// OCHRE's "Watt": active power first.
+    Watt,
+    /// OCHRE's "CPF": both are reduced by the same ratio.
+    Cpf,
 }
 
 /// An external control signal for one device or one end use. Every field is
@@ -49,7 +67,8 @@ pub struct Control {
     pub load_fraction: Option<f64>,
     /// OCHRE's "P Setpoint": replaces the scheduled electric power, in kW.
     /// For a battery it is the power to charge (positive) or discharge with,
-    /// and it overrides self-consumption and a state of charge target.
+    /// and it overrides self-consumption and a state of charge target. For a
+    /// PV system it is the most to generate, as a negative power.
     #[serde(default)]
     pub p_setpoint_kw: Option<f64>,
     /// OCHRE's "Gas Setpoint": replaces the scheduled gas power, in therms/hour.
@@ -96,6 +115,23 @@ pub struct Control {
     /// off by this many time steps. It is ignored once charging has started.
     #[serde(default)]
     pub delay_steps: Option<u32>,
+    /// OCHRE's "P Curtailment (kW)" for a PV system.
+    #[serde(default)]
+    pub p_curtailment_kw: Option<f64>,
+    /// OCHRE's "P Curtailment (%)" for a PV system.
+    #[serde(default)]
+    pub p_curtailment_pct: Option<f64>,
+    /// OCHRE's "Q Setpoint" for a PV inverter, in kvar, positive when
+    /// consuming.
+    #[serde(default)]
+    pub q_setpoint_kvar: Option<f64>,
+    /// OCHRE's "Power Factor" for a PV inverter; negative to consume reactive
+    /// power while generating.
+    #[serde(default)]
+    pub power_factor: Option<f64>,
+    /// OCHRE's "Priority" for a PV inverter; it stays as set.
+    #[serde(default)]
+    pub inverter_priority: Option<InverterPriority>,
 }
 
 impl Control {
@@ -114,6 +150,11 @@ impl Control {
             && self.max_export_limit_kw.is_none()
             && self.soc_rate_per_hour.is_none()
             && self.delay_steps.is_none()
+            && self.p_curtailment_kw.is_none()
+            && self.p_curtailment_pct.is_none()
+            && self.q_setpoint_kvar.is_none()
+            && self.power_factor.is_none()
+            && self.inverter_priority.is_none()
     }
 }
 

@@ -140,3 +140,30 @@ fn an_electric_vehicle_charges_between_its_arrival_and_departure() {
         [0.0, 0.0, 11500.0, 11500.0, 11500.0, 11500.0, 0.0, 0.0]
     );
 }
+
+#[test]
+fn pv_offsets_the_load_and_the_inverter_clips_it() {
+    let spec = DwellingSpec::from_json(
+        r#"{
+            "time": { "step_s": 900, "steps": 3 },
+            "equipment": [
+                { "kind": "scheduled", "name": "MELs", "zip": "none" },
+                { "kind": "pv", "capacity_kw": 6.0, "inverter_capacity_kva": 5.0 }
+            ]
+        }"#,
+    )
+    .expect("a description");
+    let mut table = ScheduleTable::new();
+    table.insert("MELs (kW)", vec![1.0, 1.0, 1.0]);
+    table.insert("PV (kW)", vec![0.0, -3.0, -5.8]);
+    let mut dwelling = Dwelling::new(&spec, &table).expect("a dwelling");
+    let power: Vec<f64> = (0..3)
+        .map(|_| {
+            dwelling
+                .step(&StepInputs::default())
+                .expect("a step")
+                .power_w()
+        })
+        .collect();
+    assert_eq!(power, [1000.0, -2000.0, -4000.0]);
+}

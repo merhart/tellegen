@@ -29,10 +29,11 @@ Translated so far:
 | `WaterHeater`, `ElectricResistanceWaterHeater` | `ElectricResistanceWaterHeater` |
 | `Generator`, `Battery` | `Battery` |
 | `EventBasedLoad`, `ElectricVehicle` with a given `event_schedule` | `ElectricVehicle` |
+| `PV` with a given power schedule | `Pv` |
 
 OCHRE samples a vehicle's parking events from charging data; here the caller
 gives them, and that sampling is not translated. Event-based appliances
-(washer, dryer, dishwasher, range), heat pump and gas water heaters, PV, gas
+(washer, dryer, dishwasher, range), heat pump and gas water heaters, gas
 generators, the building envelope and HVAC are not translated yet. Neither is
 duty cycle control of a water heater from outside.
 
@@ -129,6 +130,22 @@ dead grid, it arrives that much lower the next time; what would take it below
 empty is reported as unmet load. A vehicle can also be given as a scheduled
 charging profile, a scheduled load with `"end_use": "ev"`.
 
+A PV system takes its AC power from the schedule column `PV (kW)`, negative
+when generating:
+
+```json
+{ "kind": "pv", "capacity_kw": 6.0, "inverter_capacity_kva": 5.0 }
+```
+
+The inverter holds the apparent power within its rating. When active and
+reactive power together exceed it, `inverter_priority` decides which gives
+way: `var` (OCHRE's default) serves reactive power first, `watt` active power
+first, and `cpf` reduces both by the same ratio. `inverter_min_pf`, 0.8 by
+default, bounds the reactive power in that case only. OCHRE can also compute
+the power from weather with NREL's PVWatts model; that is not translated, so
+the series has to come from measurements or another tool. A battery in the
+same dwelling is told the PV power, which `charge_solar_only` needs.
+
 `zip` chooses the device's ZIP data: `"table"` (the default) takes the row of
 OCHRE's ZIP table for the device's name, as an OCHRE dwelling does; `"none"`
 gives no reactive power; `{"custom": {...}}` states the seven values.
@@ -163,7 +180,11 @@ gives no reactive power; `{"custom": {...}}` states the seven values.
   from now on), `max_soc` and a `load_fraction` of 0 or 1. The power and the
   maximum state of charge stay as set. The power is not held to the
   charger's rating, and a maximum state of charge below the present one
-  stops the run with an error, as it stops OCHRE.
+  stops the run with an error, as it stops OCHRE. A PV system accepts
+  `p_setpoint_kw` (the most to generate, as a negative power),
+  `p_curtailment_kw` or `p_curtailment_pct`, `q_setpoint_kvar` or
+  `power_factor`, and `inverter_priority`. The curtailment and the reactive
+  power hold for the step; the priority stays as set.
 
 With a dead grid, a dwelling with a battery in self-consumption first tries
 to run on it. If the battery brings the dwelling's net power under 1 W the
@@ -305,6 +326,13 @@ grid, a stay under way at the start, stays back to back, a stay of no length,
 a stay delayed past its end, every control signal, minimum times and a dead
 grid that leaves charge unmet. Power, state of charge, unmet load and the
 parked flag agree within 1e-12; the largest difference seen is 1e-16.
+
+Seven PV runs are given their power: clipping at the inverter's rating, every
+control signal under each of the three priorities, with and without a minimum
+power factor, a schedule of the wrong sign, minimum times and a dead grid.
+Active and reactive power agree within 1e-12 (2e-16 seen). A dwelling with a
+PV system under control and a battery that charges from PV only is compared
+through three outages.
 
 The storage view of the water heater, the vehicle and the battery is compared
 with OCHRE's equivalent battery model at every step of all those runs and in

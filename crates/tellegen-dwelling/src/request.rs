@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::equipment::EndUse;
+use crate::equipment::{EndUse, InverterPriority};
 use crate::error::DwellingError;
 use crate::zip::{ZipAssignment, ZipModel};
 
@@ -476,6 +476,60 @@ pub struct ElectricVehicleSpec {
     pub min_off_s: u64,
 }
 
+fn default_pv_name() -> String {
+    "PV".to_owned()
+}
+
+fn default_inverter_min_pf() -> Option<f64> {
+    Some(0.8)
+}
+
+/// A photovoltaic system whose AC power is given in the schedule column
+/// `<name> (kW)`, negative when generating. A series with a positive mean is
+/// taken as generation and its sign reversed, with a warning.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PvSpec {
+    #[serde(default = "default_pv_name")]
+    pub name: String,
+    /// DC capacity in kW; the largest generation in the schedule when absent.
+    #[serde(default)]
+    pub capacity_kw: Option<f64>,
+    /// Inverter rating in kVA; the capacity when absent.
+    #[serde(default)]
+    pub inverter_capacity_kva: Option<f64>,
+    #[serde(default)]
+    pub inverter_priority: InverterPriority,
+    /// The lowest power factor the inverter runs at; 0.8 when absent, and
+    /// `null` for no such limit.
+    #[serde(default = "default_inverter_min_pf")]
+    pub inverter_min_pf: Option<f64>,
+    #[serde(default)]
+    pub zip: ZipChoice,
+    /// OCHRE's "PV Minimum On Time", in seconds.
+    #[serde(default)]
+    pub min_on_s: u64,
+    /// OCHRE's "PV Minimum Off Time", in seconds.
+    #[serde(default)]
+    pub min_off_s: u64,
+}
+
+impl Default for PvSpec {
+    fn default() -> Self {
+        Self {
+            name: default_pv_name(),
+            capacity_kw: None,
+            inverter_capacity_kva: None,
+            inverter_priority: InverterPriority::Var,
+            inverter_min_pf: default_inverter_min_pf(),
+            zip: ZipChoice::Table,
+            min_on_s: 0,
+            min_off_s: 0,
+        }
+    }
+}
+
 /// One device of a dwelling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -485,6 +539,7 @@ pub enum EquipmentSpec {
     ElectricResistanceWaterHeater(ElectricResistanceWaterHeaterSpec),
     Battery(BatterySpec),
     ElectricVehicle(ElectricVehicleSpec),
+    Pv(PvSpec),
 }
 
 impl EquipmentSpec {
@@ -494,6 +549,7 @@ impl EquipmentSpec {
             EquipmentSpec::ElectricResistanceWaterHeater(spec) => &spec.name,
             EquipmentSpec::Battery(spec) => &spec.name,
             EquipmentSpec::ElectricVehicle(spec) => &spec.name,
+            EquipmentSpec::Pv(spec) => &spec.name,
         }
     }
 }

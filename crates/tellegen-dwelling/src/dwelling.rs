@@ -14,6 +14,7 @@ use crate::battery::Battery;
 use crate::equipment::{Control, EndUse, EquipmentResult};
 use crate::error::DwellingError;
 use crate::ev::ElectricVehicle;
+use crate::pv::Pv;
 use crate::request::{DwellingSpec, EquipmentSpec, ModelOptions, TimeGrid, VoltageInput};
 use crate::schedule::ScheduleTable;
 use crate::scheduled::ScheduledLoad;
@@ -29,6 +30,7 @@ pub enum Device {
     ElectricResistanceWaterHeater(Box<ElectricResistanceWaterHeater>),
     Battery(Box<Battery>),
     ElectricVehicle(Box<ElectricVehicle>),
+    Pv(Box<Pv>),
 }
 
 impl Device {
@@ -49,6 +51,9 @@ impl Device {
                 .map(|battery| Device::Battery(Box::new(battery))),
             EquipmentSpec::ElectricVehicle(spec) => ElectricVehicle::new(spec, time, options)
                 .map(|vehicle| Device::ElectricVehicle(Box::new(vehicle))),
+            EquipmentSpec::Pv(spec) => {
+                Pv::new(spec, time, schedule, options).map(|pv| Device::Pv(Box::new(pv)))
+            }
         }
     }
 
@@ -58,6 +63,7 @@ impl Device {
             Device::ElectricResistanceWaterHeater(d) => d.name(),
             Device::Battery(d) => d.name(),
             Device::ElectricVehicle(d) => d.name(),
+            Device::Pv(d) => d.name(),
         }
     }
 
@@ -67,6 +73,7 @@ impl Device {
             Device::ElectricResistanceWaterHeater(_) => EndUse::WaterHeating,
             Device::Battery(_) => EndUse::Battery,
             Device::ElectricVehicle(_) => EndUse::Ev,
+            Device::Pv(_) => EndUse::Pv,
         }
     }
 
@@ -75,7 +82,8 @@ impl Device {
             Device::Scheduled(d) => d.is_electric(),
             Device::ElectricResistanceWaterHeater(_)
             | Device::Battery(_)
-            | Device::ElectricVehicle(_) => true,
+            | Device::ElectricVehicle(_)
+            | Device::Pv(_) => true,
         }
     }
 
@@ -84,7 +92,8 @@ impl Device {
             Device::Scheduled(d) => d.is_gas(),
             Device::ElectricResistanceWaterHeater(_)
             | Device::Battery(_)
-            | Device::ElectricVehicle(_) => false,
+            | Device::ElectricVehicle(_)
+            | Device::Pv(_) => false,
         }
     }
 
@@ -95,6 +104,7 @@ impl Device {
             Device::ElectricResistanceWaterHeater(d) => d.result(),
             Device::Battery(d) => d.result(),
             Device::ElectricVehicle(d) => d.result(),
+            Device::Pv(d) => d.result(),
         }
     }
 
@@ -104,13 +114,14 @@ impl Device {
             Device::ElectricResistanceWaterHeater(d) => d.update_inputs(indoor_temperature_c),
             Device::Battery(d) => d.update_inputs(None, None),
             Device::ElectricVehicle(d) => d.update_inputs(),
+            Device::Pv(d) => d.update_inputs(),
         }
     }
 
     /// `Simulator.update_results` for the device.
     fn update_results(&mut self) -> Result<(), DwellingError> {
         match self {
-            Device::Scheduled(_) => Ok(()),
+            Device::Scheduled(_) | Device::Pv(_) => Ok(()),
             Device::ElectricResistanceWaterHeater(d) => d.update_results(),
             Device::Battery(d) => {
                 d.update_results();
@@ -133,6 +144,7 @@ impl Device {
             Device::ElectricResistanceWaterHeater(d) => d.update_model(voltage, control),
             Device::Battery(d) => d.update_model(voltage, control),
             Device::ElectricVehicle(d) => d.update_model(voltage, control),
+            Device::Pv(d) => d.update_model(voltage, control),
         }
     }
 
@@ -142,6 +154,7 @@ impl Device {
             Device::ElectricResistanceWaterHeater(d) => d.take_warnings(),
             Device::Battery(d) => d.take_warnings(),
             Device::ElectricVehicle(d) => d.take_warnings(),
+            Device::Pv(d) => d.take_warnings(),
         }
     }
 }
@@ -380,14 +393,18 @@ impl Dwelling {
 
     /// `Simulator.update_model` with `Dwelling.finish_sub_update`.
     fn update_devices(&mut self, signals: &BTreeMap<String, Control>) -> Result<(), DwellingError> {
+        let mut pv_power_kw = 0.0;
         for (device, voltage) in self.equipment.iter_mut().zip(&self.device_voltage) {
             if let Device::Battery(battery) = device {
                 // `Dwelling.start_sub_update`: the power of the devices
-                // updated so far, and the PV power. No PV model exists yet.
-                battery.set_dwelling_power(self.total_p_kw, 0.0);
+                // updated so far, and that of the PV systems among them.
+                battery.set_dwelling_power(self.total_p_kw, pv_power_kw);
             }
             device.update_model(*voltage, signals.get(device.name()))?;
             let result = device.result();
+            if matches!(device, Device::Pv(_)) {
+                pv_power_kw += result.electric_kw;
+            }
             self.total_p_kw += result.electric_kw;
             self.total_q_kvar += result.reactive_kvar;
             self.total_gas_therms_per_hour += result.gas_therms_per_hour;

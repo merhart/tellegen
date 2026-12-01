@@ -380,8 +380,8 @@ fn a_dwelling_with_a_water_heater_matches_ochre() {
                         deviation.check(tank.temperatures()[i], *t, "tank temperature", step);
                     }
                 }
-                Device::Battery(_) | Device::ElectricVehicle(_) => {
-                    unreachable!("this dwelling has neither")
+                Device::Battery(_) | Device::ElectricVehicle(_) | Device::Pv(_) => {
+                    unreachable!("this dwelling has none of these")
                 }
                 Device::Scheduled(load) => {
                     let rows = &reference["outputs"]["loads"][load.name()];
@@ -598,4 +598,147 @@ fn a_dwelling_with_a_battery_matches_ochre_through_outages() {
     }
     assert_eq!((carried, shed), (45, 61));
     deviation.report("dwelling_harness_battery");
+}
+
+/// A dwelling with a PV system under control and a battery that follows the
+/// net power and charges from PV only. The battery must be told the PV power
+/// as OCHRE's dwelling tells it.
+#[test]
+fn a_dwelling_with_pv_and_a_battery_matches_ochre() {
+    use tellegen_dwelling::{BatterySpec, PvSpec};
+
+    let reference = parse(include_str!("data/ochre/dwelling_harness_pv_battery.json"));
+    let steps =
+        usize::try_from(reference["time"]["steps"].as_u64().expect("steps")).expect("usize");
+    let step_s = u32::try_from(reference["time"]["step_s"].as_u64().expect("step_s")).expect("u32");
+    let number = |object: &str, key: &str| reference[object][key].as_f64().expect("an argument");
+    let flag = |key: &str| {
+        reference["battery_arguments"][key]
+            .as_bool()
+            .expect("a flag")
+    };
+    let pv = PvSpec {
+        capacity_kw: Some(number("pv_arguments", "capacity")),
+        inverter_capacity_kva: Some(number("pv_arguments", "inverter_capacity")),
+        ..PvSpec::default()
+    };
+    let battery = BatterySpec {
+        self_consumption_mode: flag("self_consumption_mode"),
+        charge_solar_only: flag("charge_solar_only"),
+        capacity_kwh: number("battery_arguments", "capacity_kwh"),
+        soc_init: number("battery_arguments", "soc_init"),
+        export_limit_kw: number("battery_arguments", "export_limit"),
+        ..BatterySpec::default()
+    };
+    let equipment = strings(&reference["equipment_order"])
+        .into_iter()
+        .map(|name| match name {
+            "MELs" => EquipmentSpec::Scheduled(ScheduledLoadSpec::new(name, EndUse::Other)),
+            "Indoor Lighting" => {
+                EquipmentSpec::Scheduled(ScheduledLoadSpec::new(name, EndUse::Lighting))
+            }
+            "PV" => EquipmentSpec::Pv(pv.clone()),
+            "Battery" => EquipmentSpec::Battery(battery.clone()),
+            other => panic!("unknown equipment {other}"),
+        })
+        .collect();
+    let spec = DwellingSpec {
+        name: "harness".to_owned(),
+        time: TimeGrid::new(step_s, steps),
+        equipment,
+        options: ModelOptions::default(),
+    };
+    let mut schedule = ScheduleTable::new();
+    for (name, values) in reference["schedule"].as_object().expect("schedule") {
+        schedule.insert(name.clone(), numbers(values));
+    }
+    let mut dwelling = Dwelling::new(&spec, &schedule).expect("the dwelling builds");
+
+    let out = &reference["outputs"];
+    let column = |name: &str| numbers(&out["dwelling"][name]);
+    let total_p = column("Total Electric Power (kW)");
+    let total_q = column("Total Reactive Power (kVAR)");
+    let pv_p = column("PV Electric Power (kW)");
+    let pv_q = column("PV Reactive Power (kVAR)");
+    let battery_p = column("Battery Electric Power (kW)");
+    let battery_setpoint = numbers(&out["battery"]["power_setpoint"]);
+    let soc = numbers(&out["battery"]["soc"]);
+    let battery_mode = strings(&out["battery"]["mode"]);
+    let pv_mode = strings(&out["pv"]["mode"]);
+
+    let mut deviation = Deviation::within(1e-10);
+    let mut warnings = 0;
+    let (mut charged, mut carried) = (0, 0);
+    for step in 0..steps {
+        let result = dwelling.step(&inputs(&reference, step)).expect("a step");
+        warnings += result.warnings.len();
+        deviation.check(
+            result.electric_kw,
+            total_p[step],
+            "total electric power",
+            step,
+        );
+        deviation.check(
+            result.reactive_kvar,
+            total_q[step],
+            "total reactive power",
+            step,
+        );
+        deviation.check(
+            result.end_use_electric_kw(EndUse::Pv),
+            pv_p[step],
+            "PV power",
+            step,
+        );
+        deviation.check(
+            result.end_use_reactive_kvar(EndUse::Pv),
+            pv_q[step],
+            "PV reactive",
+            step,
+        );
+        deviation.check(
+            result.end_use_electric_kw(EndUse::Battery),
+            battery_p[step],
+            "battery",
+            step,
+        );
+        for (device, row) in dwelling.equipment().iter().zip(&result.equipment) {
+            match device {
+                Device::Pv(_) => assert_eq!(row.mode, pv_mode[step], "PV mode at step {step}"),
+                Device::Battery(battery) => {
+                    assert_eq!(row.mode, battery_mode[step], "battery mode at step {step}");
+                    deviation.check(
+                        battery.power_setpoint_kw(),
+                        battery_setpoint[step],
+                        "setpoint",
+                        step,
+                    );
+                    deviation.check(battery.soc(), soc[step], "state of charge", step);
+                    let storage = row.storage.as_ref().expect("a storage view");
+                    common::check_storage(
+                        &mut deviation,
+                        storage,
+                        &out["battery"]["ebm"][step],
+                        step,
+                    );
+                    charged += usize::from(row.electric_kw > 0.0);
+                    carried += usize::from(result.voltage_pu == 0.0 && row.electric_kw != 0.0);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        charged > 50,
+        "the battery charged from PV in {charged} steps"
+    );
+    assert!(
+        carried > 10,
+        "the battery carried the house in {carried} dead-grid steps"
+    );
+    assert_eq!(
+        warnings as u64,
+        reference["warnings"].as_u64().expect("warnings")
+    );
+    deviation.report("dwelling_harness_pv_battery");
 }

@@ -37,12 +37,15 @@ Translated so far:
   arrival, and control by delay, power, rate of charge and maximum state of
   charge.
 
+- the PV system: a given power series behind an inverter, with clipping at
+  its rating, curtailment, reactive power by setpoint or power factor and
+  the three inverter priorities. In a dwelling a battery sees its power.
 - the equivalent battery model: every device that stores energy also
   reports itself as a battery (energy, range, maximum power, efficiency,
   baseline power), so a controller can treat them alike.
 
 Not translated yet: event-based appliances, OCHRE's sampling of vehicle
-parking events, heat pump and gas
+parking events, the conversion of weather into PV power, heat pump and gas
 water heaters, duty cycle control, PV, gas generators, the envelope and HVAC.
 
 ```rust

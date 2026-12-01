@@ -122,6 +122,10 @@ Power, state of charge, unmet load and the charging power limit must agree
 within 1e-12, and the mode, the time in it, the parked flag and the number of
 warnings must be equal. The largest difference seen is 1e-16.
 
+The PV systems are compared in `tests/ochre_pv.rs`, with their power given in
+the schedule so that OCHRE does not run PVWatts. Active and reactive power and
+both setpoints must agree within 1e-12; the largest difference seen is 2e-16.
+
 OCHRE's equivalent battery model (`save_ebm_results`) is recorded at every
 step of the water heater, battery and vehicle runs and of the dwelling with a
 battery, and compared with each device's storage view within the bounds of
