@@ -7,15 +7,9 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::{
-    check_row, control, envelope_spec, heat_pump_water_heater_spec, hvac_spec, parse,
-    schedule_table, strings, water_heater_spec, Deviation,
-};
+use common::{check_row, control, house, parse, strings, Deviation};
 use serde_json::Value;
-use tellegen_dwelling::{
-    Device, Dwelling, DwellingSpec, EndUse, EquipmentSpec, EventLoadSpec, ModelOptions,
-    ScheduledLoadSpec, StepInputs, TimeGrid,
-};
+use tellegen_dwelling::{Device, Dwelling, StepInputs};
 
 /// Agreement required, relative to the larger of 1 and the reference. A run
 /// is up to 240 steps of a dozen devices and the envelope, each step
@@ -24,62 +18,12 @@ const TOLERANCE: f64 = 1e-10;
 /// Heat gains in W are compared relative to 1 kW.
 const HEAT_SCALE_W: f64 = 1000.0;
 
-fn equipment_spec(entry: &Value) -> EquipmentSpec {
-    let name = entry["name"].as_str().expect("a name");
-    let gain = |key: &str| entry[key].as_f64().expect("a fraction");
-    // OCHRE puts every device of these dwellings in the living space.
-    assert_eq!(entry["zone"], "Indoor", "{name}");
-    match entry["class"].as_str().expect("a class") {
-        class @ ("ScheduledLoad" | "LightingLoad") => {
-            let end_use = match entry["end_use"].as_str().expect("an end use") {
-                "Lighting" => EndUse::Lighting,
-                "Other" => EndUse::Other,
-                other => panic!("{name}: end use {other}"),
-            };
-            assert_eq!(
-                class == "LightingLoad",
-                end_use == EndUse::Lighting,
-                "{name}"
-            );
-            let mut spec = ScheduledLoadSpec::new(name, end_use);
-            spec.sensible_gain_fraction = gain("sensible_gain_fraction");
-            spec.latent_gain_fraction = gain("latent_gain_fraction");
-            EquipmentSpec::Scheduled(spec)
-        }
-        "EventBasedLoad" => {
-            let mut spec = EventLoadSpec::new(name);
-            spec.sensible_gain_fraction = gain("sensible_gain_fraction");
-            spec.latent_gain_fraction = gain("latent_gain_fraction");
-            EquipmentSpec::EventBased(spec)
-        }
-        "ElectricResistanceWaterHeater" => {
-            let mut spec = water_heater_spec(&entry["properties"]);
-            name.clone_into(&mut spec.name);
-            EquipmentSpec::ElectricResistanceWaterHeater(spec)
-        }
-        "HeatPumpWaterHeater" => {
-            let mut spec = heat_pump_water_heater_spec(&entry["properties"]);
-            name.clone_into(&mut spec.name);
-            EquipmentSpec::HeatPumpWaterHeater(spec)
-        }
-        _ => EquipmentSpec::Hvac(hvac_spec(&entry["hvac"])),
-    }
-}
-
 fn compare_run(run: &Value) {
     let name = run["name"].as_str().expect("a name");
     let steps = usize::try_from(run["steps"].as_u64().expect("steps")).expect("usize");
-    let step_s = u32::try_from(run["step_s"].as_u64().expect("step_s")).expect("u32");
     let entries = run["equipment"].as_array().expect("equipment");
-    let spec = DwellingSpec {
-        name: "house".to_owned(),
-        time: TimeGrid::new(step_s, steps),
-        equipment: entries.iter().map(equipment_spec).collect(),
-        envelope: Some(envelope_spec(run)),
-        options: ModelOptions::default(),
-    };
-    let mut dwelling =
-        Dwelling::new(&spec, &schedule_table(run)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let (spec, schedule) = house(run, 1);
+    let mut dwelling = Dwelling::new(&spec, &schedule).unwrap_or_else(|e| panic!("{name}: {e}"));
     // OCHRE updates in this order; its envelope comes last.
     let order: Vec<&str> = dwelling.equipment().iter().map(Device::name).collect();
     let expected = strings(&run["update_order"]);
@@ -131,7 +75,7 @@ fn compare_run(run: &Value) {
             let here = result
                 .equipment
                 .iter()
-                .find(|e| e.name == *device)
+                .find(|e| &*e.name == *device)
                 .expect("the device");
             assert_eq!(here.mode, modes[k], "{name}: mode of {device} at {step}");
             let of = |key: &str| rows[key][step][k].as_f64().expect("a number");

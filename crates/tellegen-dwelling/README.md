@@ -87,6 +87,10 @@ let step = dwelling.step(&StepInputs::default()).expect("a time step");
 println!("{} W, {} var", step.power_w(), step.reactive_var());
 ```
 
+A step of a whole house takes 4 to 10 microseconds, a year at 15 minutes a
+third of a second; `tests/timing.rs` measures it, and `docs/src/dwelling.md`
+says what keeps it there.
+
 The library has no clock, no filesystem access and no randomness. The default
 options reproduce OCHRE 0.9.2, including two behaviors of its voltage model
 that the crate documentation describes; `ModelOptions` changes them.

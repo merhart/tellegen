@@ -275,6 +275,16 @@ impl ElectricVehicle {
         self.soc = self.next_soc;
     }
 
+    /// Active power in kW, reactive power in kvar and gas in therms per
+    /// hour, as the last `update_model` left them.
+    pub(crate) fn power(&self) -> (f64, f64, f64) {
+        (
+            self.core.electric_kw,
+            self.core.reactive_kvar,
+            self.core.gas_therms_per_hour,
+        )
+    }
+
     /// The vehicle as the last `update_model` left it.
     pub fn result(&self) -> EquipmentResult {
         EquipmentResult {
@@ -453,7 +463,7 @@ impl ElectricVehicle {
 
     fn model_error(&self, message: String) -> DwellingError {
         DwellingError::Model {
-            equipment: self.core.name.clone(),
+            equipment: self.core.name.to_string(),
             message,
         }
     }

@@ -64,6 +64,45 @@ pub fn discretize(
     Ok((a, b))
 }
 
+/// A matrix column by column.
+fn column_major(matrix: &Matrix) -> Vec<f64> {
+    let (rows, cols) = (matrix.rows(), matrix.cols());
+    let mut columns = Vec::with_capacity(rows * cols);
+    for j in 0..cols {
+        columns.extend((0..rows).map(|i| matrix[(i, j)]));
+    }
+    columns
+}
+
+/// `out = M v` for a matrix given column by column. Each entry is summed in
+/// the order of the columns from -0.0, where a float sum in Rust starts, so
+/// it equals the row times the vector summed in order.
+fn accumulate(columns: &[f64], v: &[f64], out: &mut [f64]) {
+    out.fill(-0.0);
+    let n = out.len();
+    if n == 0 {
+        return;
+    }
+    // Four columns in one pass over the sums: each sum is read and written
+    // once for the four, and still takes its terms one after another.
+    let mut blocks = columns.chunks_exact(4 * n);
+    let mut factors = v.chunks_exact(4);
+    for (block, x) in blocks.by_ref().zip(factors.by_ref()) {
+        let (first, rest) = block.split_at(n);
+        let (second, rest) = rest.split_at(n);
+        let (third, fourth) = rest.split_at(n);
+        for ((((sum, a), b), c), d) in out.iter_mut().zip(first).zip(second).zip(third).zip(fourth)
+        {
+            *sum = (((*sum + a * x[0]) + b * x[1]) + c * x[2]) + d * x[3];
+        }
+    }
+    for (column, x) in blocks.remainder().chunks_exact(n).zip(factors.remainder()) {
+        for (sum, a) in out.iter_mut().zip(column) {
+            *sum += a * x;
+        }
+    }
+}
+
 /// A state-space model with named states and inputs.
 #[derive(Clone, Debug)]
 pub struct StateSpaceModel {
@@ -71,8 +110,14 @@ pub struct StateSpaceModel {
     input_names: Vec<String>,
     a_c: Matrix,
     b_c: Matrix,
-    pub(crate) a: Matrix,
-    pub(crate) b: Matrix,
+    a: Matrix,
+    b: Matrix,
+    /// The discrete matrices again, column by column, for `advance`.
+    a_columns: Vec<f64>,
+    b_columns: Vec<f64>,
+    /// What the states contribute to the next states, kept between steps
+    /// to save the allocation.
+    from_states: Vec<f64>,
     states: Vec<f64>,
     next_states: Vec<f64>,
     /// OCHRE's `inputs_init`: the inputs set for the time step, which keep
@@ -110,6 +155,9 @@ impl StateSpaceModel {
             input_names,
             a_c,
             b_c,
+            a_columns: column_major(&a),
+            b_columns: column_major(&b),
+            from_states: vec![0.0; nx],
             a,
             b,
             states: vec![0.0; nx],
@@ -204,6 +252,32 @@ impl StateSpaceModel {
         self.advance();
     }
 
+    /// The states, and the inputs set for the step to change in place.
+    pub(crate) fn states_and_inputs_init_mut(&mut self) -> (&[f64], &mut [f64]) {
+        (&self.states, &mut self.inputs_init)
+    }
+
+    /// `StateSpaceModel.update_model` with the inputs set for the step plus
+    /// `extra` as the control signal.
+    pub(crate) fn update_model_plus(&mut self, extra: &[f64]) {
+        assert_eq!(extra.len(), self.inputs.len());
+        for ((input, init), extra) in self.inputs.iter_mut().zip(&self.inputs_init).zip(extra) {
+            *input = init + extra;
+        }
+        self.advance();
+    }
+
+    /// `StateSpaceModel.update_model` with the inputs set for the step, and
+    /// `extra` added to those from index `from` on, as the control signal.
+    pub(crate) fn update_model_plus_from(&mut self, from: usize, extra: &[f64]) {
+        assert_eq!(from + extra.len(), self.inputs.len());
+        self.inputs.copy_from_slice(&self.inputs_init);
+        for (input, extra) in self.inputs[from..].iter_mut().zip(extra) {
+            *input += extra;
+        }
+        self.advance();
+    }
+
     /// `StateSpaceModel.update_model` with a full input vector as the control
     /// signal.
     pub fn update_model_with(&mut self, inputs: &[f64]) {
@@ -212,16 +286,21 @@ impl StateSpaceModel {
         self.advance();
     }
 
+    /// Set one entry of the discrete state matrix.
+    pub(crate) fn set_a(&mut self, row: usize, col: usize, value: f64) {
+        self.a[(row, col)] = value;
+        self.a_columns[col * self.a.rows() + row] = value;
+    }
+
+    /// The next states, `A x + B u`. Each is the sum of its row's products
+    /// in order, as a row times the vector gives it, but the work goes
+    /// column by column: every row then has its own running sum, the sums
+    /// do not wait for each other, and the result is the same to the bit.
     fn advance(&mut self) {
-        let from_states = self.a.mul_vec(&self.states);
-        let from_inputs = self.b.mul_vec(&self.inputs);
-        for ((next, x), u) in self
-            .next_states
-            .iter_mut()
-            .zip(from_states)
-            .zip(from_inputs)
-        {
-            *next = x + u;
+        accumulate(&self.a_columns, &self.states, &mut self.from_states);
+        accumulate(&self.b_columns, &self.inputs, &mut self.next_states);
+        for (next, from_states) in self.next_states.iter_mut().zip(&self.from_states) {
+            *next += from_states;
         }
     }
 

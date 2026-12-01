@@ -19,7 +19,7 @@ use crate::request::{
     ElectricResistanceWaterHeaterSpec, GasWaterHeaterSpec, HeatPumpWaterHeaterSpec, ModelOptions,
     TanklessWaterHeaterSpec, TimeGrid, WaterTankSpec, ZipChoice,
 };
-use crate::schedule::ScheduleTable;
+use crate::schedule::{Column, ScheduleTable};
 use crate::zip::{ZipData, ZipModel};
 
 const JOULES_PER_KWH: f64 = 3.6e6;
@@ -174,6 +174,12 @@ pub struct WaterHeater {
     heat_pump: Option<HeatPump>,
     gas: Option<Gas>,
     tankless: Option<Tankless>,
+    /// The heat into each tank node in the step, and the tank's
+    /// temperatures after a trial step without and with heat: kept between
+    /// steps to save their allocation.
+    heats: Vec<f64>,
+    off_temperatures: Vec<f64>,
+    trial_temperatures: Vec<f64>,
     schedule: Columns,
     /// The step's schedule values, which an external signal may replace.
     scheduled_setpoint: Option<f64>,
@@ -195,29 +201,20 @@ pub type ElectricResistanceWaterHeater = WaterHeater;
 /// The schedule columns a water heater and its tank read.
 #[derive(Clone, Debug)]
 struct Columns {
-    water_heating: Option<Vec<f64>>,
-    clothes_washer: Option<Vec<f64>>,
-    dishwasher: Option<Vec<f64>>,
-    mains_temperature: Vec<f64>,
-    zone_temperature: Option<Vec<f64>>,
-    wet_bulb_temperature: Option<Vec<f64>>,
-    setpoint: Option<Vec<f64>>,
-    deadband: Option<Vec<f64>>,
-    max_power: Option<Vec<f64>>,
+    water_heating: Option<Column>,
+    clothes_washer: Option<Column>,
+    dishwasher: Option<Column>,
+    mains_temperature: Column,
+    zone_temperature: Option<Column>,
+    wet_bulb_temperature: Option<Column>,
+    setpoint: Option<Column>,
+    deadband: Option<Column>,
+    max_power: Option<Column>,
 }
 
 impl Columns {
     fn new(schedule: &ScheduleTable, steps: usize, name: &str) -> Result<Self, DwellingError> {
-        let column = |key: &str| -> Result<Option<Vec<f64>>, DwellingError> {
-            match schedule.column(key) {
-                None => Ok(None),
-                Some(values) if values.len() == steps => Ok(Some(values.to_vec())),
-                Some(values) => Err(DwellingError::Schedule(format!(
-                    "column `{key}` has {} values for {steps} time steps",
-                    values.len()
-                ))),
-            }
-        };
+        let column = |key: &str| schedule.for_steps(key, steps);
         Ok(Self {
             water_heating: column("Water Heating (L/min)")?,
             clothes_washer: column("Clothes Washer (L/min)")?,
@@ -234,7 +231,7 @@ impl Columns {
     }
 }
 
-fn at(column: Option<&Vec<f64>>, row: usize) -> Option<f64> {
+fn at(column: Option<&Column>, row: usize) -> Option<f64> {
     column.map(|values| values[row])
 }
 
@@ -438,6 +435,9 @@ impl WaterHeater {
             heat_pump: None,
             gas,
             tankless,
+            heats: vec![0.0; n],
+            off_temperatures: vec![0.0; n],
+            trial_temperatures: vec![0.0; n],
             schedule: Columns::new(schedule, time.steps, &spec.name)?,
             scheduled_setpoint: None,
             scheduled_deadband: None,
@@ -681,10 +681,10 @@ impl WaterHeater {
             None => self.update_internal_control()?,
         };
         self.core.set_mode(mode, voltage);
-        let heats = self.calculate_power_and_heat();
+        self.calculate_power_and_heat();
         // OCHRE adds the gains to the zone here, before the tank updates.
         self.zone_sensible_gain_w = self.sensible_gain_w;
-        self.tank.update_model(Some(&heats))?;
+        self.tank.update_model(Some(&self.heats))?;
         // The tank's losses warm the room as the heater's own do.
         let kept = self
             .heat_pump
@@ -706,6 +706,16 @@ impl WaterHeater {
             self.warnings.push(warning);
         }
         Ok(())
+    }
+
+    /// Active power in kW, reactive power in kvar and gas in therms per
+    /// hour, as the last `update_model` left them.
+    pub(crate) fn power(&self) -> (f64, f64, f64) {
+        (
+            self.core.electric_kw,
+            self.core.reactive_kvar,
+            self.core.gas_therms_per_hour,
+        )
     }
 
     /// The heater as the last `update_model` left it.
@@ -794,7 +804,7 @@ impl WaterHeater {
         }
         if load_fraction != 1.0 {
             return Err(DwellingError::Model {
-                equipment: self.core.name.clone(),
+                equipment: self.core.name.to_string(),
                 message: "can't handle non-integer load fractions".to_owned(),
             });
         }
@@ -860,7 +870,8 @@ impl WaterHeater {
             self.duty_cycle.fill(0.0);
             self.duty_cycle[0] = duty;
             self.duty_cycle[self.modes.off] = 1.0 - duty;
-            self.duty_order = (0..self.duty_cycle.len()).collect();
+            self.duty_order.clear();
+            self.duty_order.extend(0..self.duty_cycle.len());
         } else {
             self.solve_ideal_capacity()?;
         }
@@ -869,6 +880,11 @@ impl WaterHeater {
             .iter()
             .copied()
             .find(|mode| self.duty_cycle[*mode] > 0.0))
+    }
+
+    fn set_duty_order(&mut self, order: &[usize]) {
+        self.duty_order.clear();
+        self.duty_order.extend_from_slice(order);
     }
 
     /// Heat in W that brings the tank nodes down to `through` from
@@ -889,11 +905,12 @@ impl WaterHeater {
             // `WaterHeater.solve_ideal_capacity`: one heat source brings the
             // tank down to it to the setpoint.
             self.tank.update_model(None)?;
-            let off = self.tank.next_temperatures().to_vec();
-            let desired = self.heat_to(self.setpoint_c, &off, self.lower);
+            self.off_temperatures
+                .copy_from_slice(self.tank.next_temperatures());
+            let desired = self.heat_to(self.setpoint_c, &self.off_temperatures, self.lower);
             let duty = (desired / self.capacity_rated_w).clamp(0.0, 1.0);
-            self.duty_cycle = vec![duty, 1.0 - duty];
-            self.duty_order = vec![modes.lower, modes.off];
+            self.duty_cycle.copy_from_slice(&[duty, 1.0 - duty]);
+            self.set_duty_order(&[modes.lower, modes.off]);
             return Ok(());
         }
         let heat_pump_runs = self.heat_pump.as_ref().is_some_and(|hp| !hp.er_only_mode);
@@ -902,9 +919,11 @@ impl WaterHeater {
             // then bring the nodes at and above each element to the setpoint.
             // The upper element comes first.
             self.tank.update_model(None)?;
-            let off = self.tank.next_temperatures().to_vec();
-            let h_upper = self.heat_to(self.setpoint_c, &off, self.upper);
-            let h_lower = self.heat_to(self.setpoint_c, &off, self.lower) - h_upper;
+            self.off_temperatures
+                .copy_from_slice(self.tank.next_temperatures());
+            let h_upper = self.heat_to(self.setpoint_c, &self.off_temperatures, self.upper);
+            let h_lower =
+                self.heat_to(self.setpoint_c, &self.off_temperatures, self.lower) - h_upper;
             let d_upper = (h_upper / self.capacity_rated_w).clamp(0.0, 1.0);
             let d_lower = (h_lower / self.capacity_rated_w)
                 .max(0.0)
@@ -913,20 +932,25 @@ impl WaterHeater {
             self.duty_cycle[modes.upper] = d_upper;
             self.duty_cycle[modes.lower] = d_lower;
             self.duty_cycle[modes.off] = 1.0 - d_upper - d_lower;
-            self.duty_order = vec![modes.upper, modes.lower, modes.off];
+            self.set_duty_order(&[modes.upper, modes.lower, modes.off]);
             self.duty_order.extend(modes.heat_pump);
             return Ok(());
         }
 
         let heat_pump_mode = modes.heat_pump.expect("a heat pump runs");
         self.tank.update_model(None)?;
-        let off = self.tank.next_temperatures().to_vec();
+        self.off_temperatures
+            .copy_from_slice(self.tank.next_temperatures());
         // The same step with the heat pump on throughout, at the capacity of
         // the step before.
-        let mut heats = vec![0.0; self.tank.n_nodes()];
+        let mut heats = std::mem::take(&mut self.heats);
+        heats.fill(0.0);
         self.add_heat_from_mode(heat_pump_mode, &mut heats, 1.0);
-        self.tank.update_model(Some(&heats))?;
-        let with_heat_pump = self.tank.next_temperatures().to_vec();
+        let trial = self.tank.update_model(Some(&heats));
+        self.heats = heats;
+        trial?;
+        self.trial_temperatures
+            .copy_from_slice(self.tank.next_temperatures());
         let mode_then = self.run_thermostat_control(true);
 
         // Aim a quarter of the deadband below the setpoint, to keep the top
@@ -934,18 +958,18 @@ impl WaterHeater {
         let target = self.setpoint_c - self.deadband_k / 4.0;
         let hp = self.heat_pump.as_ref().expect("a heat pump runs");
         let (d_heat_pump, d_upper) = if !hp.hp_only_mode && mode_then == Some(modes.upper) {
-            let h_upper = self.heat_to(target, &with_heat_pump, self.upper);
+            let h_upper = self.heat_to(target, &self.trial_temperatures, self.upper);
             let d_upper = (h_upper / self.capacity_rated_w).clamp(0.0, 1.0);
             (1.0 - d_upper, d_upper)
         } else {
-            let h_heat_pump = self.heat_to(target, &off, self.lower);
+            let h_heat_pump = self.heat_to(target, &self.off_temperatures, self.lower);
             ((h_heat_pump / hp.capacity_w).clamp(0.0, 1.0), 0.0)
         };
         self.duty_cycle[heat_pump_mode] = d_heat_pump;
         self.duty_cycle[modes.upper] = d_upper;
         self.duty_cycle[modes.lower] = 0.0;
         self.duty_cycle[modes.off] = 1.0 - d_upper - d_heat_pump;
-        self.duty_order = vec![heat_pump_mode, modes.upper, modes.lower, modes.off];
+        self.set_duty_order(&[heat_pump_mode, modes.upper, modes.lower, modes.off]);
         Ok(())
     }
 
@@ -1043,7 +1067,7 @@ impl WaterHeater {
 
     /// `calculate_power_and_heat`: the heat into each tank node in W, with
     /// the electric power it takes.
-    fn calculate_power_and_heat(&mut self) -> Vec<f64> {
+    fn calculate_power_and_heat(&mut self) {
         let modes = self.modes;
         if let Some(mut tankless) = self.tankless {
             // `TanklessWaterHeater.calculate_power_and_heat`.
@@ -1081,7 +1105,8 @@ impl WaterHeater {
                 None => self.core.electric_kw = power_kw,
             }
             self.sensible_gain_w = 0.0;
-            return vec![self.delivered_heat_w];
+            self.heats[0] = self.delivered_heat_w;
+            return;
         }
         let wet_bulb = self.wet_bulb_c;
         // The heat pump's capacity and efficiency follow the air around it
@@ -1096,9 +1121,11 @@ impl WaterHeater {
             hp.cop = hp.cop_nominal * dot(&COP_COEFFICIENTS, &terms);
         }
 
-        let mut heats = vec![0.0; self.tank.n_nodes()];
+        let mut heats = std::mem::take(&mut self.heats);
+        heats.fill(0.0);
         if self.use_ideal_capacity && self.core.mode != modes.off {
-            for mode in self.duty_order.clone() {
+            for k in 0..self.duty_order.len() {
+                let mode = self.duty_order[k];
                 self.add_heat_from_mode(mode, &mut heats, self.duty_cycle[mode]);
             }
         } else {
@@ -1118,6 +1145,7 @@ impl WaterHeater {
             self.delivered_heat_w *= ratio;
             power_kw = max_power;
         }
+        self.heats = heats;
         if self.gas.is_some() {
             // All the burner's losses are vented.
             self.core.gas_therms_per_hour = power_kw * KWH_TO_THERMS;
@@ -1159,6 +1187,5 @@ impl WaterHeater {
             hp.latent_gain_w =
                 (1.0 - hp.lost_heat_fraction) * (power_hp - delivered_hp) * (1.0 - shr);
         }
-        heats
     }
 }

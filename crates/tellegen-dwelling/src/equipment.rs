@@ -5,6 +5,8 @@
 //! BSD-3-Clause, `licenses/OCHRE-LICENSE`). Heat gains to a zone are not here
 //! yet: they arrive with the envelope they feed.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::zip::{run_zip, ZipAssignment, ZipData};
@@ -226,7 +228,9 @@ pub struct EquivalentBattery {
 /// One device at the end of a time step.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EquipmentResult {
-    pub name: String,
+    /// The device's name. It is shared with the device, so a result costs
+    /// no allocation; `&*name` is the `str`.
+    pub name: Arc<str>,
     pub end_use: EndUse,
     /// OCHRE's "Electric Power (kW)".
     pub electric_kw: f64,
@@ -249,7 +253,7 @@ pub(crate) const OFF: usize = 1;
 /// The state `Equipment` keeps for every device.
 #[derive(Clone, Debug)]
 pub(crate) struct Core {
-    pub name: String,
+    pub name: Arc<str>,
     pub end_use: EndUse,
     step_s: u64,
     modes: &'static [&'static str],
@@ -285,7 +289,7 @@ impl Core {
             .position(|m| *m == "Off")
             .expect("every device has an Off mode");
         Self {
-            name,
+            name: name.into(),
             end_use,
             step_s,
             modes,
@@ -348,7 +352,7 @@ impl Core {
 
     pub fn result(&self) -> EquipmentResult {
         EquipmentResult {
-            name: self.name.clone(),
+            name: Arc::clone(&self.name),
             end_use: self.end_use,
             electric_kw: self.electric_kw,
             reactive_kvar: self.reactive_kvar,

@@ -145,6 +145,21 @@ impl Device {
         }
     }
 
+    /// Active power in kW, reactive power in kvar and gas in therms per
+    /// hour, as the last update left them.
+    fn power(&self) -> (f64, f64, f64) {
+        match self {
+            Device::Scheduled(d) => d.power(),
+            Device::WaterHeater(d) => d.power(),
+            Device::Battery(d) => d.power(),
+            Device::ElectricVehicle(d) => d.power(),
+            Device::Pv(d) => d.power(),
+            Device::EventBased(d) => d.power(),
+            Device::Hvac(d) => d.power(),
+            Device::Generator(d) => d.power(),
+        }
+    }
+
     /// The device as its last update left it.
     pub fn result(&self) -> EquipmentResult {
         match self {
@@ -331,7 +346,7 @@ impl StepResult {
     pub fn storage(&self) -> impl Iterator<Item = (&str, &crate::equipment::EquivalentBattery)> {
         self.equipment
             .iter()
-            .filter_map(|e| e.storage.as_ref().map(|storage| (e.name.as_str(), storage)))
+            .filter_map(|e| e.storage.as_ref().map(|storage| (&*e.name, storage)))
     }
 
     /// The electric power of the devices that store no energy, in kW: what a
@@ -367,6 +382,8 @@ pub struct Dwelling {
     options: ModelOptions,
     equipment: Vec<Device>,
     envelope: Option<Envelope>,
+    /// Whether a device reads the wet bulb temperature around it.
+    needs_wet_bulb: bool,
     /// The next time step to run.
     step: usize,
     voltage: f64,
@@ -405,6 +422,9 @@ impl Dwelling {
             time: spec.time,
             options: spec.options,
             device_voltage: vec![1.0; equipment.len()],
+            needs_wet_bulb: equipment.iter().any(
+                |device| matches!(device, Device::WaterHeater(heater) if heater.heat_pump_cop().is_some()),
+            ),
             equipment,
             envelope,
             step: 0,
@@ -489,7 +509,13 @@ impl Dwelling {
         let (indoor_temperature_c, indoor_wet_bulb_c) = match &self.envelope {
             Some(envelope) => (
                 Some(envelope.indoor_temperature_c()),
-                envelope.indoor_wet_bulb_c(),
+                // Only a heat pump water heater reads the wet bulb, and the
+                // envelope works it out when asked.
+                if self.needs_wet_bulb {
+                    envelope.indoor_wet_bulb_c()?
+                } else {
+                    None
+                },
             ),
             None => (indoor_temperature_c, indoor_wet_bulb_c),
         };
@@ -505,17 +531,7 @@ impl Dwelling {
 
     /// `Dwelling.update_model`.
     fn update_model(&mut self, control: &BTreeMap<String, Control>) -> Result<(), DwellingError> {
-        // A signal under an end-use name goes to each device of that end use
-        // that has no signal under its own name.
-        let mut signals = control.clone();
-        for (key, signal) in control {
-            for device in &self.equipment {
-                if device.end_use().name() == key && !signals.contains_key(device.name()) {
-                    signals.insert(device.name().to_owned(), signal.clone());
-                }
-            }
-        }
-        self.update_devices(&signals)?;
+        self.update_devices(control)?;
 
         if self.voltage > 0.0 || self.total_p_kw.abs() < ISLAND_BALANCE_KW {
             return Ok(());
@@ -532,10 +548,12 @@ impl Dwelling {
                 *voltage = 0.0;
             }
         }
-        self.update_devices(&signals)
+        self.update_devices(control)
     }
 
-    /// `Simulator.update_model` with `Dwelling.finish_sub_update`.
+    /// `Simulator.update_model` with `Dwelling.finish_sub_update`. A device
+    /// takes the signal under its own name; without one, the signal under
+    /// the name of its end use.
     fn update_devices(&mut self, signals: &BTreeMap<String, Control>) -> Result<(), DwellingError> {
         let mut pv_power_kw = 0.0;
         for (device, voltage) in self.equipment.iter_mut().zip(&self.device_voltage) {
@@ -547,14 +565,21 @@ impl Dwelling {
             if let Device::Generator(generator) = device {
                 generator.set_dwelling_power(self.total_p_kw);
             }
-            device.update_model(*voltage, signals.get(device.name()), self.envelope.as_mut())?;
-            let result = device.result();
+            let signal = if signals.is_empty() {
+                None
+            } else {
+                signals
+                    .get(device.name())
+                    .or_else(|| signals.get(device.end_use().name()))
+            };
+            device.update_model(*voltage, signal, self.envelope.as_mut())?;
+            let (electric_kw, reactive_kvar, gas_therms_per_hour) = device.power();
             if matches!(device, Device::Pv(_)) {
-                pv_power_kw += result.electric_kw;
+                pv_power_kw += electric_kw;
             }
-            self.total_p_kw += result.electric_kw;
-            self.total_q_kvar += result.reactive_kvar;
-            self.total_gas_therms_per_hour += result.gas_therms_per_hour;
+            self.total_p_kw += electric_kw;
+            self.total_q_kvar += reactive_kvar;
+            self.total_gas_therms_per_hour += gas_therms_per_hour;
         }
         if let Some(envelope) = &mut self.envelope {
             envelope.update_model();
@@ -571,11 +596,14 @@ impl Dwelling {
             // energy in its result is the one at the start of the step.
             equipment_results.push(device.result());
             device.update_results(self.envelope.as_ref())?;
-            let equipment = device.name().to_owned();
-            warnings.extend(device.take_warnings().into_iter().map(|message| Warning {
-                equipment: equipment.clone(),
-                message,
-            }));
+            let raised = device.take_warnings();
+            if !raised.is_empty() {
+                let equipment = device.name().to_owned();
+                warnings.extend(raised.into_iter().map(|message| Warning {
+                    equipment: equipment.clone(),
+                    message,
+                }));
+            }
         }
         if let Some(envelope) = &mut self.envelope {
             envelope.update_results()?;

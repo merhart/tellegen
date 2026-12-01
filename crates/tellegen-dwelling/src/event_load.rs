@@ -224,6 +224,16 @@ impl EventLoad {
         (self.sensible_gain_w, self.latent_gain_w)
     }
 
+    /// Active power in kW, reactive power in kvar and gas in therms per
+    /// hour, as the last `update_model` left them.
+    pub(crate) fn power(&self) -> (f64, f64, f64) {
+        (
+            self.core.electric_kw,
+            self.core.reactive_kvar,
+            self.core.gas_therms_per_hour,
+        )
+    }
+
     pub fn result(&self) -> EquipmentResult {
         self.core.result()
     }
@@ -270,7 +280,7 @@ impl EventLoad {
         }
         if load_fraction != 1.0 {
             return Err(DwellingError::Model {
-                equipment: self.core.name.clone(),
+                equipment: self.core.name.to_string(),
                 message: "can't handle non-integer load fractions".to_owned(),
             });
         }

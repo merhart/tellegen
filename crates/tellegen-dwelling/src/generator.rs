@@ -240,6 +240,16 @@ impl GasGenerator {
         self.core.time_in_mode_s
     }
 
+    /// Active power in kW, reactive power in kvar and gas in therms per
+    /// hour, as the last `update_model` left them.
+    pub(crate) fn power(&self) -> (f64, f64, f64) {
+        (
+            self.core.electric_kw,
+            self.core.reactive_kvar,
+            self.core.gas_therms_per_hour,
+        )
+    }
+
     pub fn result(&self) -> EquipmentResult {
         self.core.result()
     }
@@ -369,7 +379,7 @@ impl GasGenerator {
                     .max(1);
                 let (Some(low), Some(high)) = (points.get(above - 1), points.get(above)) else {
                     return Err(DwellingError::Model {
-                        equipment: self.core.name.clone(),
+                        equipment: self.core.name.to_string(),
                         message: format!(
                             "a capacity ratio of {capacity_ratio} is beyond the efficiency curve"
                         ),
@@ -397,7 +407,7 @@ impl GasGenerator {
         self.efficiency = self.calculate_efficiency()?;
         if !(0.0..=1.0).contains(&self.efficiency) {
             return Err(DwellingError::Model {
-                equipment: self.core.name.clone(),
+                equipment: self.core.name.to_string(),
                 message: format!("an efficiency of {} is out of range", self.efficiency),
             });
         }

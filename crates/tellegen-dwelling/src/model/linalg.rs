@@ -98,14 +98,22 @@ impl Matrix {
     pub fn mul(&self, other: &Matrix) -> Matrix {
         assert_eq!(self.cols, other.rows, "matrix shapes do not chain");
         let mut out = Matrix::zeros(self.rows, other.cols);
-        for i in 0..self.rows {
-            for k in 0..self.cols {
-                let a = self[(i, k)];
-                if a == 0.0 {
+        if other.cols == 0 {
+            return out;
+        }
+        // Row by row: a row of the product is the sum, in order, of the
+        // rows of `other` scaled by the entries of the row of `self`.
+        for (row, out_row) in self
+            .data
+            .chunks_exact(self.cols.max(1))
+            .zip(out.data.chunks_exact_mut(other.cols))
+        {
+            for (a, other_row) in row.iter().zip(other.data.chunks_exact(other.cols)) {
+                if *a == 0.0 {
                     continue;
                 }
-                for j in 0..other.cols {
-                    out[(i, j)] += a * other[(k, j)];
+                for (sum, b) in out_row.iter_mut().zip(other_row) {
+                    *sum += a * b;
                 }
             }
         }
@@ -217,12 +225,14 @@ impl Lu {
                     lu[(pivot, j)] = held;
                 }
             }
-            for i in k + 1..n {
-                let factor = lu[(i, k)] / lu[(k, k)];
-                lu[(i, k)] = factor;
+            let (upper, lower) = lu.data.split_at_mut((k + 1) * n);
+            let pivot_row = &upper[k * n..];
+            for row in lower.chunks_exact_mut(n) {
+                let factor = row[k] / pivot_row[k];
+                row[k] = factor;
                 if factor != 0.0 {
-                    for j in k + 1..n {
-                        lu[(i, j)] -= factor * lu[(k, j)];
+                    for (entry, pivot) in row[k + 1..].iter_mut().zip(&pivot_row[k + 1..]) {
+                        *entry -= factor * pivot;
                     }
                 }
             }
@@ -234,21 +244,36 @@ impl Lu {
     fn solve(&self, b: &Matrix) -> Matrix {
         let n = self.lu.rows;
         assert_eq!(b.rows, n);
-        let mut x = Matrix::zeros(n, b.cols);
-        for col in 0..b.cols {
-            for i in 0..n {
-                let mut value = b[(self.perm[i], col)];
-                for j in 0..i {
-                    value -= self.lu[(i, j)] * x[(j, col)];
+        let m = b.cols;
+        let mut x = Matrix::zeros(n, m);
+        if m == 0 {
+            return x;
+        }
+        // All right-hand sides at once, row by row: every entry still takes
+        // its terms in the order a single column would.
+        for i in 0..n {
+            let (above, rest) = x.data.split_at_mut(i * m);
+            let row = &mut rest[..m];
+            row.copy_from_slice(b.row(self.perm[i]));
+            for (j, solved) in above.chunks_exact(m).enumerate() {
+                let l = self.lu[(i, j)];
+                for (value, x_j) in row.iter_mut().zip(solved) {
+                    *value -= l * x_j;
                 }
-                x[(i, col)] = value;
             }
-            for i in (0..n).rev() {
-                let mut value = x[(i, col)];
-                for j in i + 1..n {
-                    value -= self.lu[(i, j)] * x[(j, col)];
+        }
+        for i in (0..n).rev() {
+            let (head, below) = x.data.split_at_mut((i + 1) * m);
+            let row = &mut head[i * m..];
+            for (j, solved) in below.chunks_exact(m).enumerate() {
+                let u = self.lu[(i, i + 1 + j)];
+                for (value, x_j) in row.iter_mut().zip(solved) {
+                    *value -= u * x_j;
                 }
-                x[(i, col)] = value / self.lu[(i, i)];
+            }
+            let pivot = self.lu[(i, i)];
+            for value in row.iter_mut() {
+                *value /= pivot;
             }
         }
         x

@@ -4,6 +4,8 @@
 //! Translated from `HumidityModel` of OCHRE 0.9.2
 //! (`ochre/Models/Humidity.py`).
 
+use std::sync::OnceLock;
+
 use crate::error::DwellingError;
 use crate::model::psychro;
 
@@ -27,7 +29,13 @@ pub struct HumidityModel {
     w: f64,
     rh: f64,
     density: f64,
-    wet_bulb: f64,
+    /// The wet bulb temperature, found when it is first asked for: its
+    /// search costs as much as the rest of the update, and many a dwelling
+    /// has no device that wants it.
+    wet_bulb: OnceLock<f64>,
+    /// The dry bulb temperature in degrees C and the pressure in Pa of the
+    /// last update, which the wet bulb belongs to.
+    wet_bulb_at: (f64, f64),
 }
 
 impl HumidityModel {
@@ -51,7 +59,12 @@ impl HumidityModel {
             w,
             rh: psychro::rel_hum_from_hum_ratio(t_zone_c, w, pressure_pa)?,
             density: psychro::moist_air_density(t_zone_c, w, pressure_pa)?,
-            wet_bulb: psychro::t_wet_bulb_from_hum_ratio(t_zone_c, w, pressure_pa)?,
+            wet_bulb: OnceLock::from(psychro::t_wet_bulb_from_hum_ratio(
+                t_zone_c,
+                w,
+                pressure_pa,
+            )?),
+            wet_bulb_at: (t_zone_c, pressure_pa),
         })
     }
 
@@ -75,9 +88,15 @@ impl HumidityModel {
         self.density
     }
 
-    /// Wet bulb temperature in degrees C.
-    pub fn wet_bulb_c(&self) -> f64 {
-        self.wet_bulb
+    /// Wet bulb temperature in degrees C after the last update. It is
+    /// computed on the first call after an update, with OCHRE's result.
+    pub fn wet_bulb_c(&self) -> Result<f64, DwellingError> {
+        if let Some(wet_bulb) = self.wet_bulb.get() {
+            return Ok(*wet_bulb);
+        }
+        let (t_c, pressure_pa) = self.wet_bulb_at;
+        let wet_bulb = psychro::t_wet_bulb_from_hum_ratio(t_c, self.w, pressure_pa)?;
+        Ok(*self.wet_bulb.get_or_init(|| wet_bulb))
     }
 
     /// Air pressure in Pa; the envelope sets it from the weather.
@@ -106,7 +125,8 @@ impl HumidityModel {
             self.w = psychro::hum_ratio_from_rel_hum(t_indoor_c, self.rh, self.pressure_pa)?;
         }
         self.density = psychro::moist_air_density(t_indoor_c, self.w, self.pressure_pa)?;
-        self.wet_bulb = psychro::t_wet_bulb_from_hum_ratio(t_indoor_c, self.w, self.pressure_pa)?;
+        self.wet_bulb = OnceLock::new();
+        self.wet_bulb_at = (t_indoor_c, self.pressure_pa);
         Ok(())
     }
 }

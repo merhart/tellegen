@@ -10,7 +10,8 @@ keywords = ["power-systems", "residential", "load-model", "demand-flexibility", 
 categories = ["science", "simulation"]
 
 [dependencies]
-serde.workspace = true
+# `rc`: device names and schedule columns are shared, not copied.
+serde = { workspace = true, features = ["rc"] }
 # Parses the dwelling description and the schedule table a host passes as text.
 serde_json.workspace = true
 schemars = { workspace = true, optional = true }

@@ -544,3 +544,46 @@ the only way to reach OCHRE's ZIP equations at a voltage other than 1; and
 OCHRE's `Dwelling` update methods on a dwelling built without an envelope,
 kept for what the sample buildings lack: a battery, PV and a per-unit
 voltage. `validation/dwelling/README.md` describes how to write the files again.
+
+## How fast it is
+
+`crates/tellegen-dwelling/tests/timing.rs` runs the dwellings OCHRE builds
+from its two sample buildings, with their day of schedule repeated into a
+year at 15 minutes or a month at one minute, and prints the time to build a
+dwelling, the time per step and a checksum over every result of the run. It
+is ignored by default:
+
+```sh
+cargo test --profile release-py -p tellegen-dwelling --test timing -- --ignored --nocapture
+```
+
+On one core of an x86-64 laptop, with the profile built for speed and, in
+parentheses, with `--release`, the profile of the browser module, built for
+size:
+
+| Dwelling | A step | Building it |
+| --- | --- | --- |
+| House with attic, garage and crawlspace (57 envelope states), heat pump, heat pump water heater, nine loads; 15 minutes | 9.9 µs (11.0 µs) | 0.8 ms (1.3 ms) |
+| The same at one minute, behind thermostats | 7.2 µs (8.1 µs) | 0.8 ms (1.2 ms) |
+| House with attic (29 states), heat pump, resistance water heater, ten loads; one minute | 4.0 µs (4.3 µs) | 0.4 ms (0.5 ms) |
+
+A year of the first house at 15 minutes is a third of a second.
+
+Four things keep it there, none of which changes a result:
+
+- A device shares the schedule columns it reads with the `ScheduleTable`
+  instead of copying them, and tables can share a column too:
+  `ScheduleTable::insert` takes a `Vec<f64>` or a `Column`, and the weather
+  of a street can be one `Column` in the tables of all its dwellings. A year
+  at one minute is 4 MB per column.
+- A step allocates nothing in the envelope or the devices; the vectors a
+  step works in are kept. A result shares its device's name.
+- The next temperatures of a network are summed column by column, so that
+  the sums of the rows run side by side; each sum still takes its terms in
+  the order a row gives them.
+- The wet bulb temperature of the living space, the costliest of the
+  humidity results, is found when a device asks for it; only a heat pump
+  water heater does.
+
+The checksum is there for whoever goes on with this: a change that is meant
+to save time and nothing else must leave it as it was.

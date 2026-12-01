@@ -7,6 +7,8 @@
 //! which OCHRE calls. The equations and coefficients are those of the 2017
 //! ASHRAE Handbook of Fundamentals, chapter 1.
 
+use std::sync::OnceLock;
+
 use crate::error::DwellingError;
 
 /// Gas constant of dry air in J/kg-K.
@@ -141,10 +143,22 @@ fn hum_ratio_from_t_wet_bulb_unchecked(
     Ok(hum_ratio.max(MIN_HUM_RATIO))
 }
 
+/// The saturation pressures at the ends of the equations' range, which
+/// every dew point is checked against. They are worked out once.
+fn vap_pres_bounds() -> Result<(f64, f64), DwellingError> {
+    static BOUNDS: OnceLock<(f64, f64)> = OnceLock::new();
+    if let Some(bounds) = BOUNDS.get() {
+        return Ok(*bounds);
+    }
+    let bounds = (sat_vap_pres(BOUNDS_C.0)?, sat_vap_pres(BOUNDS_C.1)?);
+    Ok(*BOUNDS.get_or_init(|| bounds))
+}
+
 /// `GetTDewPointFromVapPres`: Newton's method on the logarithm of the
 /// saturation pressure, started at the dry bulb temperature.
 fn t_dew_point_from_vap_pres(t_dry_bulb: f64, vap_pres: f64) -> Result<f64, DwellingError> {
-    if vap_pres < sat_vap_pres(BOUNDS_C.0)? || vap_pres > sat_vap_pres(BOUNDS_C.1)? {
+    let (lowest, highest) = vap_pres_bounds()?;
+    if vap_pres < lowest || vap_pres > highest {
         return Err(out_of_range(format!(
             "vapor pressure of {vap_pres} Pa is outside the range of the equations"
         )));

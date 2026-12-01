@@ -105,6 +105,9 @@ pub struct StratifiedWaterModel {
     outlet_temperature_c: f64,
     /// The draws and temperatures of the step in progress.
     inputs: WaterInputs,
+    /// The temperatures before inversion mixing, kept between steps to save
+    /// the allocation.
+    before_mixing: Vec<f64>,
 }
 
 fn cumulative(values: impl IntoIterator<Item = f64>) -> Vec<f64> {
@@ -203,6 +206,7 @@ impl StratifiedWaterModel {
             mains_temperature_c: 0.0,
             outlet_temperature_c: 0.0,
             inputs: WaterInputs::default(),
+            before_mixing: vec![0.0; n_nodes],
         })
     }
 
@@ -238,6 +242,7 @@ impl StratifiedWaterModel {
             mains_temperature_c: 0.0,
             outlet_temperature_c: 0.0,
             inputs: WaterInputs::default(),
+            before_mixing: vec![0.0; 1],
         })
     }
 
@@ -328,8 +333,8 @@ impl StratifiedWaterModel {
     /// this step, in W; negative where colder water replaces warmer.
     fn update_water_draw(&mut self, inputs: &WaterInputs) -> Vec<f64> {
         let n = self.n_nodes;
-        let states = self.rc.state_space().states().to_vec();
-        let capacitances = self.rc.capacitances().to_vec();
+        let states = self.rc.state_space().states();
+        let capacitances = self.rc.capacitances();
         let fractions = &self.volume_fractions;
         self.mains_temperature_c = inputs.mains_temperature_c;
         self.outlet_temperature_c = states[0];
@@ -450,11 +455,8 @@ impl StratifiedWaterModel {
                 "one heat injection per node"
             );
             self.h_injections = injections.iter().fold(0.0, |sum, h| sum + h);
-            let mut inputs = space.inputs_init().to_vec();
-            for (input, heat) in inputs[1..].iter_mut().zip(injections) {
-                *input += heat;
-            }
-            space.update_model_with(&inputs);
+            // The heat goes to the nodes, after the zone temperature.
+            space.update_model_plus_from(1, injections);
         } else {
             self.h_injections = 0.0;
             space.update_model(&[]);
@@ -493,19 +495,24 @@ impl StratifiedWaterModel {
     /// the node beneath (EnergyPlus Engineering Reference, inversion mixing).
     fn run_inversion_mixing_rule(&mut self) -> Result<(), DwellingError> {
         let n = self.n_nodes;
-        let fractions = self.volume_fractions.clone();
-        let capacitances = self.rc.capacitances().to_vec();
-        let next = self.rc.state_space_mut().next_states_mut();
-        let initial = next.to_vec();
+        let Self {
+            rc,
+            volume_fractions: fractions,
+            before_mixing: initial,
+            ..
+        } = self;
+        initial.copy_from_slice(rc.state_space().next_states());
+        let next = rc.state_space_mut().next_states_mut();
         for node in 0..n - 1 {
             let current = next[node];
-            let heat_sums = cumulative((node..n).map(|i| next[i] * fractions[i]));
-            let volume_sums = cumulative(fractions[node..].iter().copied());
-            let new = heat_sums
-                .iter()
-                .zip(&volume_sums)
-                .map(|(h, v)| h / v)
-                .fold(f64::NEG_INFINITY, f64::max);
+            // The warmest mix of this node with any number of nodes below
+            // it: running sums of heat and of volume, from this node down.
+            let (mut heat, mut volume, mut new) = (0.0, 0.0, f64::NEG_INFINITY);
+            for i in node..n {
+                heat += next[i] * fractions[i];
+                volume += fractions[i];
+                new = new.max(heat / volume);
+            }
             if new > current + 0.001 {
                 let q = (new - current) * fractions[node];
                 next[node] = new;
@@ -520,10 +527,12 @@ impl StratifiedWaterModel {
                 )));
             }
         }
-        let heat_check: f64 = next
+        let heat_check: f64 = rc
+            .state_space()
+            .next_states()
             .iter()
-            .zip(&initial)
-            .zip(&capacitances)
+            .zip(initial.iter())
+            .zip(rc.capacitances())
             .map(|((after, before), c)| (after - before) * c)
             .sum();
         if heat_check.abs() < 1.0 {

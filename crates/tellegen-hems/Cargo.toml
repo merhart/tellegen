@@ -13,7 +13,8 @@ categories = ["science", "simulation"]
 # The dwelling the strategy controls: devices, their storage view and the
 # control signals they take.
 tellegen-dwelling = { path = "../tellegen-dwelling" }
-serde.workspace = true
+# `rc`: device names and schedule columns are shared, not copied.
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 
 [lints]

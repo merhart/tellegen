@@ -9,7 +9,7 @@
 use crate::equipment::{Control, Core, EndUse, EquipmentResult, OFF, ON, ON_OFF};
 use crate::error::DwellingError;
 use crate::request::{ModelOptions, ScheduledLoadSpec, TimeGrid, ZipChoice};
-use crate::schedule::ScheduleTable;
+use crate::schedule::{Column, ScheduleTable};
 use crate::zip::{ZipData, ZipModel};
 
 /// Above this electric power OCHRE warns, in kW.
@@ -29,8 +29,8 @@ const MAX_GAS_THERMS_PER_HOUR: f64 = 1.0;
 #[derive(Clone, Debug)]
 pub struct ScheduledLoad {
     core: Core,
-    power_kw: Option<Vec<f64>>,
-    gas_therms_per_hour: Option<Vec<f64>>,
+    power_kw: Option<Column>,
+    gas_therms_per_hour: Option<Column>,
     /// OCHRE's `p_set_point`. It keeps its value between steps, so a "P
     /// Setpoint" given to a device without an electric schedule stays.
     p_set_point: f64,
@@ -56,17 +56,8 @@ impl ScheduledLoad {
         schedule: &ScheduleTable,
         options: &ModelOptions,
     ) -> Result<Self, DwellingError> {
-        let column = |unit: &str| -> Result<Option<Vec<f64>>, DwellingError> {
-            let key = format!("{} ({unit})", spec.name);
-            match schedule.column(&key) {
-                None => Ok(None),
-                Some(values) if values.len() == time.steps => Ok(Some(values.to_vec())),
-                Some(values) => Err(DwellingError::Schedule(format!(
-                    "column `{key}` has {} values for {} time steps",
-                    values.len(),
-                    time.steps
-                ))),
-            }
+        let column = |unit: &str| -> Result<Option<Column>, DwellingError> {
+            schedule.for_steps(&format!("{} ({unit})", spec.name), time.steps)
         };
         let power_kw = column("kW")?;
         let gas_therms_per_hour = column("therms/hour")?;
@@ -183,6 +174,16 @@ impl ScheduledLoad {
         (self.sensible_gain_w, self.latent_gain_w)
     }
 
+    /// Active power in kW, reactive power in kvar and gas in therms per
+    /// hour, as the last `update_model` left them.
+    pub(crate) fn power(&self) -> (f64, f64, f64) {
+        (
+            self.core.electric_kw,
+            self.core.reactive_kvar,
+            self.core.gas_therms_per_hour,
+        )
+    }
+
     /// The device as the last `update_model` left it.
     pub fn result(&self) -> EquipmentResult {
         self.core.result()
@@ -266,7 +267,7 @@ impl ScheduledLoad {
 
     fn model_error(&self, message: String) -> DwellingError {
         DwellingError::Model {
-            equipment: self.core.name.clone(),
+            equipment: self.core.name.to_string(),
             message,
         }
     }

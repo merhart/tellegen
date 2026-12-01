@@ -156,7 +156,7 @@ fn dwelling_totals_end_uses_and_devices_match_ochre() {
             step,
         );
         for (i, device) in result.equipment.iter().enumerate() {
-            let what = device.name.as_str();
+            let what = &*device.name;
             deviation.check(device.electric_kw, device_p[i][step], what, step);
             deviation.check(device.reactive_kvar, device_q[i][step], what, step);
             deviation.check(device.gas_therms_per_hour, device_gas[i][step], what, step);

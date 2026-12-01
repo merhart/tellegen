@@ -266,13 +266,13 @@ impl RcModel {
         // An energy flow state holds the energy of one time step, not a
         // running sum, so the discrete model must not carry it over.
         for i in n..n + n_flow {
-            if (model.a[(i, i)] - 1.0).abs() > 1e-12 {
+            if (model.a()[(i, i)] - 1.0).abs() > 1e-12 {
                 return Err(DwellingError::Numerical(format!(
                     "energy flow state {i} carries {} of itself to the next step, not 1",
-                    model.a[(i, i)]
+                    model.a()[(i, i)]
                 )));
             }
-            model.a[(i, i)] = 0.0;
+            model.set_a(i, i, 0.0);
         }
         Ok(Self {
             model,
@@ -329,11 +329,11 @@ impl RcModel {
         let factor: f64 = inputs
             .iter()
             .enumerate()
-            .map(|(k, u)| model.b[(state, *u)] * ratios.map_or(equal_share, |r| r[k]))
+            .map(|(k, u)| model.b()[(state, *u)] * ratios.map_or(equal_share, |r| r[k]))
             .sum();
         let dot = |row: &[f64], v: &[f64]| row.iter().zip(v).map(|(a, b)| a * b).sum::<f64>();
-        let from_states = dot(model.a.row(state), model.states());
-        let from_inputs = dot(model.b.row(state), model.inputs_init());
+        let from_states = dot(model.a().row(state), model.states());
+        let from_inputs = dot(model.b().row(state), model.inputs_init());
         1.0 / factor * (desired - from_states - from_inputs)
     }
 
@@ -349,14 +349,25 @@ impl RcModel {
         desired: f64,
         ratios: &[f64],
     ) -> f64 {
+        self.solve_for_shares_as_output(
+            state,
+            inputs.iter().copied().zip(ratios.iter().copied()),
+            desired,
+        )
+    }
+
+    /// The same for inputs given with their proportions, one pair each.
+    pub fn solve_for_shares_as_output(
+        &self,
+        state: usize,
+        shares: impl Iterator<Item = (usize, f64)>,
+        desired: f64,
+    ) -> f64 {
         let model = &self.model;
-        let factor = inputs
-            .iter()
-            .zip(ratios)
-            .fold(0.0, |sum, (u, ratio)| sum + model.b[(state, *u)] * ratio);
+        let factor = shares.fold(0.0, |sum, (u, ratio)| sum + model.b()[(state, u)] * ratio);
         let dot = |row: &[f64], v: &[f64]| row.iter().zip(v).map(|(a, b)| a * b).sum::<f64>();
-        let current =
-            dot(model.a.row(state), model.states()) + dot(model.b.row(state), model.inputs_init());
+        let current = dot(model.a().row(state), model.states())
+            + dot(model.b().row(state), model.inputs_init());
         1.0 / factor * (desired - current)
     }
 

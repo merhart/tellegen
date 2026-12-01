@@ -17,7 +17,7 @@ use crate::equipment::{
 use crate::error::DwellingError;
 use crate::model::rc::RcModel;
 use crate::request::{BatteryEfficiency, BatterySpec, ModelOptions, TimeGrid, ZipChoice};
-use crate::schedule::ScheduleTable;
+use crate::schedule::{Column, ScheduleTable};
 use crate::zip::{ZipData, ZipModel};
 
 /// Open-circuit cell voltage and negative-electrode potential by state of
@@ -159,12 +159,12 @@ fn mean(values: impl ExactSizeIterator<Item = f64>) -> f64 {
 /// The schedule columns a battery reads.
 #[derive(Clone, Debug)]
 struct Columns {
-    power: Option<Vec<f64>>,
-    soc: Option<Vec<f64>>,
-    min_soc: Option<Vec<f64>>,
-    max_soc: Option<Vec<f64>>,
-    import_limit: Option<Vec<f64>>,
-    export_limit: Option<Vec<f64>>,
+    power: Option<Column>,
+    soc: Option<Column>,
+    min_soc: Option<Column>,
+    max_soc: Option<Column>,
+    import_limit: Option<Column>,
+    export_limit: Option<Column>,
 }
 
 /// The schedule values of the step in progress, which a control signal may
@@ -240,17 +240,7 @@ impl Battery {
         schedule: &ScheduleTable,
         options: &ModelOptions,
     ) -> Result<Self, DwellingError> {
-        let column = |key: &str| -> Result<Option<Vec<f64>>, DwellingError> {
-            match schedule.column(key) {
-                None => Ok(None),
-                Some(values) if values.len() == time.steps => Ok(Some(values.to_vec())),
-                Some(values) => Err(DwellingError::Schedule(format!(
-                    "column `{key}` has {} values for {} time steps",
-                    values.len(),
-                    time.steps
-                ))),
-            }
-        };
+        let column = |key: &str| schedule.for_steps(key, time.steps);
         let step_s = f64::from(time.step_s);
         // Pack voltage and resistance from the number of cells in series and
         // in parallel; the count need not be whole.
@@ -423,7 +413,7 @@ impl Battery {
         }
         self.step = self.next_step;
         self.next_step += 1;
-        let at = |column: &Option<Vec<f64>>| column.as_ref().map(|values| values[self.step]);
+        let at = |column: &Option<Column>| column.as_ref().map(|values| values[self.step]);
         self.row = Row {
             power: at(&self.schedule.power),
             soc: at(&self.schedule.soc),
@@ -473,6 +463,16 @@ impl Battery {
             thermal.state_space_mut().update_results();
         }
         self.soc = self.next_soc;
+    }
+
+    /// Active power in kW, reactive power in kvar and gas in therms per
+    /// hour, as the last `update_model` left them.
+    pub(crate) fn power(&self) -> (f64, f64, f64) {
+        (
+            self.core.electric_kw,
+            self.core.reactive_kvar,
+            self.core.gas_therms_per_hour,
+        )
     }
 
     /// The battery as the last `update_model` left it.
@@ -840,7 +840,7 @@ impl Battery {
 
     fn model_error(&self, message: String) -> DwellingError {
         DwellingError::Model {
-            equipment: self.core.name.clone(),
+            equipment: self.core.name.to_string(),
             message,
         }
     }

@@ -13,13 +13,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::envelope::boundary::{Boundary, BoundarySpec, Location, Surface};
-use crate::envelope::zone::{interior_radiation, Zone, ZoneName, ZoneSpec};
+use crate::envelope::zone::{Zone, ZoneName, ZoneRadiation, ZoneSpec};
 use crate::error::DwellingError;
 use crate::model::humidity::{dry_air_density, HumidityModel};
 use crate::model::linalg::Matrix;
 use crate::model::rc::{RcModel, RcParameters};
 use crate::request::TimeGrid;
-use crate::schedule::ScheduleTable;
+use crate::schedule::{Column, ScheduleTable};
 
 const KELVIN: f64 = 273.15;
 /// Standard pressure in kPa, for a schedule without one.
@@ -154,22 +154,29 @@ pub struct SurfaceState {
     window_view_factor: f64,
     t_idx: Option<usize>,
     h_idx: Option<usize>,
+    /// For a boundary's exterior side: the zone its interior side faces, as
+    /// an index into the envelope's zones, and whether it has nodes.
+    interior_zone: Option<usize>,
+    has_nodes: bool,
+    /// For a boundary's interior side: its exterior side, as an index into
+    /// the envelope's surfaces.
+    outside: Option<usize>,
 }
 
 /// The schedule columns an envelope reads.
 #[derive(Clone, Debug)]
 struct Columns {
-    ambient: Vec<f64>,
-    humidity_ratio: Vec<f64>,
-    ground: Option<Vec<f64>>,
-    wind: Option<Vec<f64>>,
-    pressure: Option<Vec<f64>>,
-    sky: Option<Vec<f64>>,
-    occupancy: Option<Vec<f64>>,
-    internal_gains: Option<Vec<f64>>,
-    ventilation: Option<Vec<f64>>,
+    ambient: Column,
+    humidity_ratio: Column,
+    ground: Option<Column>,
+    wind: Option<Column>,
+    pressure: Option<Column>,
+    sky: Option<Column>,
+    occupancy: Option<Column>,
+    internal_gains: Option<Column>,
+    ventilation: Option<Column>,
     /// Irradiance on each boundary, by the envelope's boundary index.
-    irradiance: Vec<Option<Vec<f64>>>,
+    irradiance: Vec<Option<Column>>,
 }
 
 /// The envelope of a building.
@@ -192,6 +199,12 @@ pub struct Envelope {
     occupancy_latent_gain: f64,
     /// Heating and cooling setpoints of the HVAC equipment, which decide
     /// when windows open and what counts as unmet load.
+    /// The heat equipment gives each input in a step, kept between steps to
+    /// save the allocation.
+    gains: Vec<f64>,
+    /// The first interior wall of the living space, as an index into
+    /// `surfaces`: where a heat pump water heater puts part of its heat.
+    interior_wall: Option<usize>,
     heating_setpoint: Option<f64>,
     cooling_setpoint: Option<f64>,
     heating_deadband: f64,
@@ -208,18 +221,11 @@ fn column(
     schedule: &ScheduleTable,
     key: &str,
     steps: usize,
-) -> Result<Option<Vec<f64>>, DwellingError> {
-    match schedule.column(key) {
-        None => Ok(None),
-        Some(values) if values.len() == steps => Ok(Some(values.to_vec())),
-        Some(values) => Err(DwellingError::Schedule(format!(
-            "column `{key}` has {} values for {steps} time steps",
-            values.len()
-        ))),
-    }
+) -> Result<Option<Column>, DwellingError> {
+    schedule.for_steps(key, steps)
 }
 
-fn required(schedule: &ScheduleTable, key: &str, steps: usize) -> Result<Vec<f64>, DwellingError> {
+fn required(schedule: &ScheduleTable, key: &str, steps: usize) -> Result<Column, DwellingError> {
     column(schedule, key, steps)?
         .ok_or_else(|| DwellingError::Schedule(format!("no column `{key}` for the envelope")))
 }
@@ -277,13 +283,25 @@ impl Envelope {
             window_view_factor: 0.0,
             t_idx: None,
             h_idx: None,
+            interior_zone: None,
+            has_nodes: false,
+            outside: None,
         };
         for (i, boundary) in boundaries.iter().enumerate() {
-            ext_of.push(surfaces.len());
+            let outside = surfaces.len();
+            ext_of.push(outside);
             surfaces.push(state(i, true, &boundary.ext_surface));
+            surfaces[outside].has_nodes = !boundary.nodes.is_empty();
+            surfaces[outside].interior_zone = boundary.int_surface.as_ref().and_then(|surface| {
+                zones
+                    .iter()
+                    .position(|zone| zone.name.label() == surface.zone_label)
+            });
             int_of.push(boundary.int_surface.as_ref().map(|surface| {
                 surfaces.push(state(i, false, surface));
-                surfaces.len() - 1
+                let inside = surfaces.len() - 1;
+                surfaces[inside].outside = Some(outside);
+                inside
             }));
         }
         let exterior: Vec<usize> = ext_of
@@ -313,6 +331,11 @@ impl Envelope {
                     .map(|s| f(&surfaces[*s].surface))
                     .collect()
             };
+            zone.radiation = ZoneRadiation::new(
+                of(&|s| s.radiation_frac),
+                of(&|s| s.radiation_res),
+                of(&|s| s.e_factor.unwrap_or(0.0)),
+            );
             let emitting = of(&|s| s.area * s.emissivity);
             let total = emitting.iter().fold(0.0, |sum, v| sum + v);
             zone.view_factors = emitting.iter().map(|v| v / total).collect();
@@ -461,6 +484,12 @@ impl Envelope {
             .map(|b| column(schedule, &format!("{} Irradiance (W)", b.name), steps))
             .collect::<Result<Vec<_>, _>>()?;
         let occupancy = &spec.occupancy;
+        let gains = vec![0.0; rc.state_space().inputs_init().len()];
+        let interior_wall = zones[indoor]
+            .surfaces
+            .iter()
+            .copied()
+            .find(|s| boundaries[surfaces[*s].boundary].name == "Interior Wall");
         Ok(Self {
             rc,
             zones,
@@ -477,6 +506,8 @@ impl Envelope {
                 + occupancy.radiative_gain_fraction)
                 * occupancy.gain_per_occupant_w,
             occupancy_latent_gain: occupancy.latent_gain_fraction * occupancy.gain_per_occupant_w,
+            gains,
+            interior_wall,
             heating_setpoint: None,
             cooling_setpoint: None,
             heating_deadband: 0.0,
@@ -576,25 +607,23 @@ impl Envelope {
     /// shares, beyond the inputs already set for the step: what OCHRE's
     /// ideal HVAC equipment solves for. The value is for a share of 1.
     pub fn solve_for_zone_heat(&self, shares: &[(ZoneName, f64)], desired_indoor_c: f64) -> f64 {
-        let (inputs, ratios): (Vec<usize>, Vec<f64>) = shares
-            .iter()
-            .filter_map(|(name, share)| self.zone(*name).map(|zone| (zone.h_idx, *share)))
-            .unzip();
-        self.rc.solve_for_inputs_as_output(
+        self.rc.solve_for_shares_as_output(
             self.zones[self.indoor].t_idx,
-            &inputs,
+            shares
+                .iter()
+                .filter_map(|(name, share)| self.zone(*name).map(|zone| (zone.h_idx, *share))),
             desired_indoor_c,
-            &ratios,
         )
     }
 
     /// Wet bulb temperature of the living space in degrees C, where its
     /// humidity is modeled.
-    pub fn indoor_wet_bulb_c(&self) -> Option<f64> {
+    pub fn indoor_wet_bulb_c(&self) -> Result<Option<f64>, DwellingError> {
         self.zones[self.indoor]
             .humidity
             .as_ref()
             .map(HumidityModel::wet_bulb_c)
+            .transpose()
     }
 
     /// `Equipment.add_gains_to_zone` for a device in the living space: add
@@ -603,12 +632,7 @@ impl Envelope {
     /// instead of the air, as a heat pump water heater's does; without an
     /// interior wall it goes to the air too.
     pub fn add_indoor_gains(&mut self, sensible_w: f64, latent_w: f64, wall_fraction: f64) {
-        let wall = self.zones[self.indoor]
-            .surfaces
-            .iter()
-            .copied()
-            .find(|s| self.boundaries[self.surfaces[*s].boundary].name == "Interior Wall")
-            .filter(|_| wall_fraction != 0.0);
+        let wall = self.interior_wall.filter(|_| wall_fraction != 0.0);
         let zone = &mut self.zones[self.indoor];
         match wall {
             Some(wall) => {
@@ -713,128 +737,114 @@ impl Envelope {
             .as_ref()
             .map(|s| s[row])
             .filter(|t| !t.is_nan());
-        let states = self.rc.state_space().states().to_vec();
-        let mut inputs = self.rc.state_space().inputs_init().to_vec();
+        let Self {
+            rc,
+            surfaces,
+            zones,
+            boundaries,
+            schedule,
+            warnings,
+            exterior,
+            run_external_rad,
+            run_internal_rad,
+            ..
+        } = self;
+        let (states, inputs) = rc.state_space_mut().states_and_inputs_init_mut();
 
-        for index in self.exterior.clone() {
-            let boundary = self.surfaces[index].boundary;
-            let solar = self.schedule.irradiance[boundary]
+        for &index in exterior.iter() {
+            let boundary = surfaces[index].boundary;
+            let solar = schedule.irradiance[boundary]
                 .as_ref()
                 .map_or(0.0, |i| i[row]);
-            let surface = &mut self.surfaces[index];
+            let surface = &mut surfaces[index];
             surface.solar_gain = solar * surface.surface.absorptivity;
             let mut h_radiation = surface.solar_gain;
             if let Some(t_idx) = surface.t_idx {
                 surface.t_boundary = states[t_idx];
             }
-            if self.run_external_rad {
+            if *run_external_rad {
                 if exterior_radiation(surface, t_ext, t_sky) {
-                    self.warnings.push(format!(
+                    warnings.push(format!(
                         "Large fluctuations in {} long-wave radiation",
-                        self.boundaries[boundary].name
+                        boundaries[boundary].name
                     ));
                 }
-                h_radiation += self.surfaces[index].lwr_gain;
+                h_radiation += surface.lwr_gain;
             }
-            let surface = &self.surfaces[index];
             let to_node = h_radiation * surface.surface.radiation_frac;
             let transmitted = solar * surface.surface.transmittance.unwrap_or(0.0);
-            let h_idx = surface.h_idx;
             // The zone behind the boundary, for a window and what it lets in.
-            let zone = self.boundaries[boundary]
-                .int_surface
-                .as_ref()
-                .and_then(|s| {
-                    self.zones
-                        .iter()
-                        .position(|z| z.name.label() == s.zone_label)
-                });
-            if self.boundaries[boundary].nodes.is_empty() {
+            let zone = surface.interior_zone;
+            if !surface.has_nodes {
                 // A window has no node: what it absorbs goes to the zone.
                 let zone = zone.expect("a window opens into a zone");
-                self.surfaces[index].radiation_to_zone += to_node;
-                self.zones[zone].radiation_heat += to_node;
-            } else if let Some(h_idx) = h_idx {
+                surface.radiation_to_zone += to_node;
+                zones[zone].radiation_heat += to_node;
+            } else if let Some(h_idx) = surface.h_idx {
                 inputs[h_idx] += to_node;
             }
-            self.surfaces[index].transmitted_gain = transmitted;
+            surface.transmitted_gain = transmitted;
             if transmitted > 0.0 {
                 // Sunlight through a window lands on the zone's surfaces by
                 // their area and absorptivity; what a surface does not pass
                 // on to its node warms the zone's air.
-                let zone = zone.expect("a window opens into a zone");
-                for s in self.zones[zone].surfaces.clone() {
-                    let lit = &self.surfaces[s];
+                let zone = &mut zones[zone.expect("a window opens into a zone")];
+                for &s in &zone.surfaces {
+                    let lit = &surfaces[s];
                     let factor = transmitted * lit.window_view_factor;
                     let frac = lit.surface.radiation_frac;
                     if let Some(h_idx) = lit.h_idx {
                         inputs[h_idx] += factor * frac;
                     }
-                    self.surfaces[index].radiation_to_zone += factor * (1.0 - frac);
-                    self.zones[zone].radiation_heat += factor * (1.0 - frac);
+                    surfaces[index].radiation_to_zone += factor * (1.0 - frac);
+                    zone.radiation_heat += factor * (1.0 - frac);
                 }
             }
         }
 
-        for z in 0..self.zones.len() {
-            let members = self.zones[z].surfaces.clone();
-            for s in &members {
-                self.surfaces[*s].t_boundary = match self.surfaces[*s].t_idx {
-                    Some(t_idx) => states[t_idx],
+        for zone in zones.iter_mut() {
+            for &s in &zone.surfaces {
+                surfaces[s].t_boundary = match (surfaces[s].t_idx, surfaces[s].outside) {
+                    (Some(t_idx), _) => states[t_idx],
                     // A window: the node behind its inside is its outside.
-                    None => {
-                        let boundary = self.surfaces[*s].boundary;
-                        let outside = self
-                            .surfaces
-                            .iter()
-                            .find(|o| o.boundary == boundary && o.exterior_side)
-                            .expect("a boundary has an exterior side");
-                        outside.temperature
-                    }
+                    (None, Some(outside)) => surfaces[outside].temperature,
+                    (None, None) => unreachable!("a surface without a node is a window's inside"),
                 };
             }
-            if self.run_internal_rad && !members.is_empty() {
-                let of = |f: &dyn Fn(&SurfaceState) -> f64| -> Vec<f64> {
-                    members.iter().map(|s| f(&self.surfaces[*s])).collect()
-                };
-                let zone = &self.zones[z];
-                let result = interior_radiation(
+            if *run_internal_rad && !zone.surfaces.is_empty() {
+                let radiation = &mut zone.radiation;
+                for (k, &s) in zone.surfaces.iter().enumerate() {
+                    radiation.t_boundaries[k] = surfaces[s].t_boundary;
+                    radiation.temperatures[k] = surfaces[s].temperature;
+                    radiation.previous[k] = surfaces[s].t_prev;
+                }
+                let fluctuating = radiation.balance(
                     zone.name.name(),
                     zone.iterations,
                     zone.temperature,
-                    &of(&|s| s.t_boundary),
-                    &of(&|s| s.surface.radiation_frac),
-                    &of(&|s| s.surface.radiation_res),
-                    &of(&|s| s.surface.e_factor.unwrap_or(0.0)),
                     &zone.view_factors,
-                    &of(&|s| s.temperature),
-                    &of(&|s| s.t_prev),
                 )?;
-                if result.large_fluctuation {
-                    self.warnings.push(format!(
+                if fluctuating {
+                    warnings.push(format!(
                         "Large fluctuations in {} Zone internal radiation",
                         zone.name.name()
                     ));
                 }
-                for (k, s) in members.iter().enumerate() {
-                    let surface = &mut self.surfaces[*s];
-                    surface.temperature = result.temperatures[k];
-                    surface.t_prev = result.previous[k];
-                    surface.lwr_gain = result.net_gains[k];
+                for (k, &s) in zone.surfaces.iter().enumerate() {
+                    let surface = &mut surfaces[s];
+                    surface.temperature = radiation.temperatures[k];
+                    surface.t_prev = radiation.previous[k];
+                    surface.lwr_gain = radiation.net_gains[k];
                     let frac = surface.surface.radiation_frac;
                     if let (Some(_), Some(h_idx)) = (surface.t_idx, surface.h_idx) {
                         inputs[h_idx] += surface.lwr_gain * frac;
                     }
                     surface.radiation_to_zone += surface.lwr_gain * (1.0 - frac);
-                    self.zones[z].radiation_heat += surface.lwr_gain * (1.0 - frac);
+                    zone.radiation_heat += surface.lwr_gain * (1.0 - frac);
                 }
             }
-            inputs[self.zones[z].h_idx] += self.zones[z].radiation_heat;
+            inputs[zone.h_idx] += zone.radiation_heat;
         }
-        self.rc
-            .state_space_mut()
-            .inputs_init_mut()
-            .copy_from_slice(&inputs);
         Ok(())
     }
 
@@ -893,13 +903,19 @@ impl Envelope {
     /// `Envelope.update_model`: add the gains of equipment to the step's
     /// inputs and compute the next temperatures.
     pub fn update_model(&mut self) {
-        let mut inputs = self.rc.state_space().inputs_init().to_vec();
-        let mut gains = vec![0.0; inputs.len()];
-        for zone in &mut self.zones {
+        let Self {
+            rc,
+            surfaces,
+            zones,
+            gains,
+            ..
+        } = self;
+        gains.fill(0.0);
+        for zone in zones.iter_mut() {
             gains[zone.h_idx] += zone.internal_sens_gain + zone.hvac_sens_gain;
-            for s in &zone.surfaces {
-                if let Some(h_idx) = self.surfaces[*s].h_idx {
-                    gains[h_idx] += self.surfaces[*s].internal_gain;
+            for &s in &zone.surfaces {
+                if let Some(h_idx) = surfaces[s].h_idx {
+                    gains[h_idx] += surfaces[s].internal_gain;
                 }
             }
             if let Some(humidity) = &mut zone.humidity {
@@ -907,10 +923,7 @@ impl Envelope {
                 humidity.latent_gains_w += zone.internal_latent_gain + zone.hvac_latent_gain;
             }
         }
-        for (input, gain) in inputs.iter_mut().zip(&gains) {
-            *input += gain;
-        }
-        self.rc.state_space_mut().update_model_with(&inputs);
+        rc.state_space_mut().update_model_plus(gains);
     }
 
     /// `Envelope.update_results`: check the next temperatures, make them the

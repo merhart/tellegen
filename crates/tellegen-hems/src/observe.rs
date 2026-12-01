@@ -1,5 +1,7 @@
 //! What a strategy is shown before each time step.
 
+use std::sync::Arc;
+
 use serde::Serialize;
 use tellegen_dwelling::{Device, Dwelling, EndUse, EquivalentBattery, StepResult};
 
@@ -16,8 +18,9 @@ pub struct PendingRun {
 /// One device as a strategy sees it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct DeviceObservation {
-    /// The name a control signal addresses the device by.
-    pub name: String,
+    /// The name a control signal addresses the device by, shared with the
+    /// device; `&*name` is the `str`.
+    pub name: Arc<str>,
     /// The end use, by which a control signal can address it too.
     pub end_use: EndUse,
     /// Electric power in the step before, in kW; negative when generating.

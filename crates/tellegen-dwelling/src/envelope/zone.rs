@@ -190,6 +190,8 @@ pub struct Zone {
     pub(crate) surfaces: Vec<usize>,
     /// Share of the zone's long-wave radiation each surface takes.
     pub(crate) view_factors: Vec<f64>,
+    /// The long-wave exchange between the zone's surfaces.
+    pub(crate) radiation: ZoneRadiation,
     /// Index of the zone's temperature among the envelope's states.
     pub(crate) t_idx: usize,
     /// Index of the zone's heat gain among the envelope's inputs.
@@ -274,6 +276,7 @@ impl Zone {
             iterations: (step_s / 300) as usize + 3,
             surfaces: Vec::new(),
             view_factors: Vec::new(),
+            radiation: ZoneRadiation::default(),
             t_idx: 0,
             h_idx: 0,
         })
@@ -384,78 +387,121 @@ impl Zone {
     }
 }
 
-/// The result of one zone's interior radiation balance: each surface's new
-/// temperature, the temperature before it, and its net long-wave gain in W.
-pub(crate) struct InteriorRadiation {
+/// The long-wave exchange between the surfaces of one zone: what the
+/// envelope fills in before each balance, what it reads after, and the
+/// vectors the balance works in, kept between steps.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ZoneRadiation {
+    /// Per surface, fixed: its share of film in its resistance, its film
+    /// resistance in K/W and its emissivity times area and Stefan-Boltzmann.
+    rad_fractions: Vec<f64>,
+    rad_resistances: Vec<f64>,
+    e_factors: Vec<f64>,
+    /// Per surface, given for a balance: the temperature of the node behind
+    /// it.
+    pub t_boundaries: Vec<f64>,
+    /// Per surface, given and returned: its temperature, and the one before
+    /// the last relaxation.
     pub temperatures: Vec<f64>,
     pub previous: Vec<f64>,
+    /// Per surface, returned: its net long-wave gain in W.
     pub net_gains: Vec<f64>,
-    /// The last change of a surface temperature, when it stayed above 1 K.
-    pub large_fluctuation: bool,
+    no_rad: Vec<f64>,
+    out: Vec<f64>,
+    relaxed: Vec<f64>,
 }
 
-/// `Zone.calculate_interior_radiation`: long-wave exchange between a zone's
-/// surfaces. Each surface radiates by its temperature and takes its share of
-/// the total; the surface temperatures are relaxed toward balance a few
-/// times per time step.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn interior_radiation(
-    zone_name: &str,
-    iterations: usize,
-    t_zone: f64,
-    t_boundaries: &[f64],
-    rad_fractions: &[f64],
-    rad_resistances: &[f64],
-    e_factors: &[f64],
-    view_factors: &[f64],
-    temperatures: &[f64],
-    previous: &[f64],
-) -> Result<InteriorRadiation, DwellingError> {
-    let n = t_boundaries.len();
-    let no_rad: Vec<f64> = (0..n)
-        .map(|i| rad_fractions[i] * t_boundaries[i] + (1.0 - rad_fractions[i]) * t_zone)
-        .collect();
-    let t_min = no_rad.iter().copied().fold(f64::INFINITY, f64::min);
-    let t_max = no_rad.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let radiated = |t: &[f64]| -> Vec<f64> {
-        (0..n)
-            .map(|i| e_factors[i] * (t[i] + KELVIN).powf(4.0))
-            .collect()
-    };
-    let mut t = temperatures.to_vec();
-    let mut t_prev = previous.to_vec();
-    let mut max_error = 0.0;
-    for _ in 0..iterations {
-        let out = radiated(&t);
-        let total = pairwise_sum(&out);
-        let new: Vec<f64> = (0..n)
-            .map(|i| {
-                let balanced = (no_rad[i]
-                    + (total * view_factors[i] - out[i]) * rad_resistances[i])
-                    .max(t_min)
-                    .min(t_max);
-                t[i] + 0.3 * (balanced - t[i]) + 0.2 * (t[i] - t_prev[i])
-            })
-            .collect();
-        t_prev = t;
-        t = new;
-        max_error = (0..n).map(|i| (t[i] - t_prev[i]).abs()).fold(0.0, f64::max);
-        if max_error < 0.01 {
-            break;
+impl ZoneRadiation {
+    pub fn new(rad_fractions: Vec<f64>, rad_resistances: Vec<f64>, e_factors: Vec<f64>) -> Self {
+        let n = rad_fractions.len();
+        Self {
+            rad_fractions,
+            rad_resistances,
+            e_factors,
+            t_boundaries: vec![0.0; n],
+            temperatures: vec![0.0; n],
+            previous: vec![0.0; n],
+            net_gains: vec![0.0; n],
+            no_rad: vec![0.0; n],
+            out: vec![0.0; n],
+            relaxed: vec![0.0; n],
         }
     }
-    let out = radiated(&t);
-    let total = pairwise_sum(&out);
-    let net_gains: Vec<f64> = (0..n).map(|i| total * view_factors[i] - out[i]).collect();
-    if pairwise_sum(&net_gains).abs() > 10.0 {
-        return Err(DwellingError::Numerical(format!(
-            "{zone_name} zone internal radiation does not balance"
-        )));
+
+    /// What every surface radiates at the temperatures in turn, into `out`.
+    fn radiate(&mut self) {
+        for ((out, e_factor), t) in self
+            .out
+            .iter_mut()
+            .zip(&self.e_factors)
+            .zip(&self.temperatures)
+        {
+            *out = e_factor * (t + KELVIN).powf(4.0);
+        }
     }
-    Ok(InteriorRadiation {
-        temperatures: t,
-        previous: t_prev,
-        net_gains,
-        large_fluctuation: max_error > 1.0,
-    })
+
+    /// `Zone.calculate_interior_radiation`: each surface radiates by its
+    /// temperature and takes its share of the total; the surface
+    /// temperatures are relaxed toward balance a few times per time step.
+    /// Returns whether the last change of a surface temperature stayed
+    /// above 1 K.
+    pub fn balance(
+        &mut self,
+        zone_name: &str,
+        iterations: usize,
+        t_zone: f64,
+        view_factors: &[f64],
+    ) -> Result<bool, DwellingError> {
+        let n = self.t_boundaries.len();
+        for ((no_rad, fraction), t_boundary) in self
+            .no_rad
+            .iter_mut()
+            .zip(&self.rad_fractions)
+            .zip(&self.t_boundaries)
+        {
+            *no_rad = fraction * t_boundary + (1.0 - fraction) * t_zone;
+        }
+        let t_min = self.no_rad.iter().copied().fold(f64::INFINITY, f64::min);
+        let t_max = self
+            .no_rad
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let mut max_error = 0.0;
+        for _ in 0..iterations {
+            self.radiate();
+            let total = pairwise_sum(&self.out);
+            #[allow(clippy::needless_range_loop)] // six vectors, one index
+            for i in 0..n {
+                let t = self.temperatures[i];
+                let balanced = (self.no_rad[i]
+                    + (total * view_factors[i] - self.out[i]) * self.rad_resistances[i])
+                    .max(t_min)
+                    .min(t_max);
+                self.relaxed[i] = t + 0.3 * (balanced - t) + 0.2 * (t - self.previous[i]);
+            }
+            // The temperatures become the previous ones, the relaxed ones
+            // the temperatures.
+            std::mem::swap(&mut self.previous, &mut self.temperatures);
+            std::mem::swap(&mut self.temperatures, &mut self.relaxed);
+            max_error = (0..n)
+                .map(|i| (self.temperatures[i] - self.previous[i]).abs())
+                .fold(0.0, f64::max);
+            if max_error < 0.01 {
+                break;
+            }
+        }
+        self.radiate();
+        let total = pairwise_sum(&self.out);
+        for ((net, view_factor), out) in self.net_gains.iter_mut().zip(view_factors).zip(&self.out)
+        {
+            *net = total * view_factor - out;
+        }
+        if pairwise_sum(&self.net_gains).abs() > 10.0 {
+            return Err(DwellingError::Numerical(format!(
+                "{zone_name} zone internal radiation does not balance"
+            )));
+        }
+        Ok(max_error > 1.0)
+    }
 }

@@ -9,7 +9,7 @@
 use crate::equipment::{Control, Core, EndUse, EquipmentResult, InverterPriority, OFF, ON, ON_OFF};
 use crate::error::DwellingError;
 use crate::request::{ModelOptions, PvSpec, TimeGrid, ZipChoice};
-use crate::schedule::ScheduleTable;
+use crate::schedule::{Column, ScheduleTable};
 use crate::zip::{ZipData, ZipModel};
 
 /// Above this power OCHRE warns, in kW, as for any scheduled load.
@@ -22,7 +22,9 @@ const MAX_ELECTRIC_KW: f64 = 40.0;
 pub struct Pv {
     core: Core,
     /// The schedule column `<name> (kW)`, negative when generating.
-    power_kw: Vec<f64>,
+    power_kw: Column,
+    /// -1 where the schedule gave generation as positive power, else 1.
+    sign: f64,
     /// DC capacity in kW.
     capacity_kw: f64,
     /// Inverter rating in kVA.
@@ -47,15 +49,8 @@ impl Pv {
         options: &ModelOptions,
     ) -> Result<Self, DwellingError> {
         let key = format!("{} (kW)", spec.name);
-        let mut power_kw = match schedule.column(&key) {
-            Some(values) if values.len() == time.steps => values.to_vec(),
-            Some(values) => {
-                return Err(DwellingError::Schedule(format!(
-                    "column `{key}` has {} values for {} time steps",
-                    values.len(),
-                    time.steps
-                )))
-            }
+        let power_kw = match schedule.for_steps(&key, time.steps)? {
+            Some(values) => values,
             None => {
                 return Err(DwellingError::Schedule(format!(
                     "no column `{key}`: the power of `{}` must be given",
@@ -79,10 +74,8 @@ impl Pv {
                  PV power is negative/generating"
                     .to_owned(),
             );
-            for value in &mut power_kw {
-                *value *= -1.0;
-            }
         }
+        let sign = if mean > 0.0 { -1.0 } else { 1.0 };
         let zip: Option<ZipData> = match spec.zip {
             ZipChoice::Table => ZipModel::for_equipment(&spec.name),
             ZipChoice::None => None,
@@ -101,6 +94,7 @@ impl Pv {
                 options.zip_assignment,
             ),
             power_kw,
+            sign,
             capacity_kw,
             inverter_capacity_kva,
             inverter_priority: spec.inverter_priority,
@@ -177,6 +171,16 @@ impl Pv {
         Ok(())
     }
 
+    /// Active power in kW, reactive power in kvar and gas in therms per
+    /// hour, as the last `update_model` left them.
+    pub(crate) fn power(&self) -> (f64, f64, f64) {
+        (
+            self.core.electric_kw,
+            self.core.reactive_kvar,
+            self.core.gas_therms_per_hour,
+        )
+    }
+
     /// The system as the last `update_model` left it.
     pub fn result(&self) -> EquipmentResult {
         self.core.result()
@@ -190,7 +194,7 @@ impl Pv {
     /// `PV.update_internal_control`: generate what the schedule gives, with
     /// no reactive power.
     fn update_internal_control(&mut self) -> Result<usize, DwellingError> {
-        self.p_set_point = self.power_kw[self.row];
+        self.p_set_point = self.sign * self.power_kw[self.row];
         if self.p_set_point.abs() > HIGH_ELECTRIC_KW {
             self.warnings.push(format!(
                 "High electric power warning: {} kW.",
@@ -198,7 +202,7 @@ impl Pv {
             ));
             if self.p_set_point.abs() > MAX_ELECTRIC_KW {
                 return Err(DwellingError::Model {
-                    equipment: self.core.name.clone(),
+                    equipment: self.core.name.to_string(),
                     message: format!("electric power is too large: {} kW.", self.p_set_point),
                 });
             }

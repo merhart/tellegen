@@ -96,7 +96,7 @@ fn zone_humidity_matches_ochre_at_every_step() {
                 h.humidity_ratio(),
                 h.relative_humidity(),
                 h.density(),
-                h.wet_bulb_c(),
+                h.wet_bulb_c().expect("a wet bulb"),
             ]
         };
         for (here, expected) in state(&humidity).iter().zip(numbers(&model["initial"])) {

@@ -8,9 +8,10 @@ use tellegen_dwelling::envelope::{
     OccupancySpec, ZoneName, ZoneSpec,
 };
 use tellegen_dwelling::{
-    BackupSpec, ElectricResistanceWaterHeaterSpec, GasGeneratorSpec, GasWaterHeaterSpec,
-    GeneratorEfficiency, HeatPumpWaterHeaterSpec, HvacKind, HvacSpec, ScheduleTable,
-    TanklessWaterHeaterSpec, TwoSpeedControl, WaterTankSpec,
+    BackupSpec, DwellingSpec, ElectricResistanceWaterHeaterSpec, EndUse, EquipmentSpec,
+    EventLoadSpec, GasGeneratorSpec, GasWaterHeaterSpec, GeneratorEfficiency,
+    HeatPumpWaterHeaterSpec, HvacKind, HvacSpec, ModelOptions, ScheduleTable, ScheduledLoadSpec,
+    TanklessWaterHeaterSpec, TimeGrid, TwoSpeedControl, WaterTankSpec,
 };
 use tellegen_dwelling::{Control, ZipChoice, ZipModel};
 
@@ -670,4 +671,73 @@ pub fn generator_spec(generator: &Value) -> GasGeneratorSpec {
         min_on_s: 0,
         min_off_s: 0,
     }
+}
+
+/// One device of a whole dwelling as `dwelling_run` in `make_reference.py`
+/// records it.
+pub fn house_equipment_spec(entry: &Value) -> EquipmentSpec {
+    let name = entry["name"].as_str().expect("a name");
+    let gain = |key: &str| entry[key].as_f64().expect("a fraction");
+    // OCHRE puts every device of these dwellings in the living space.
+    assert_eq!(entry["zone"], "Indoor", "{name}");
+    match entry["class"].as_str().expect("a class") {
+        class @ ("ScheduledLoad" | "LightingLoad") => {
+            let end_use = match entry["end_use"].as_str().expect("an end use") {
+                "Lighting" => EndUse::Lighting,
+                "Other" => EndUse::Other,
+                other => panic!("{name}: end use {other}"),
+            };
+            assert_eq!(
+                class == "LightingLoad",
+                end_use == EndUse::Lighting,
+                "{name}"
+            );
+            let mut spec = ScheduledLoadSpec::new(name, end_use);
+            spec.sensible_gain_fraction = gain("sensible_gain_fraction");
+            spec.latent_gain_fraction = gain("latent_gain_fraction");
+            EquipmentSpec::Scheduled(spec)
+        }
+        "EventBasedLoad" => {
+            let mut spec = EventLoadSpec::new(name);
+            spec.sensible_gain_fraction = gain("sensible_gain_fraction");
+            spec.latent_gain_fraction = gain("latent_gain_fraction");
+            EquipmentSpec::EventBased(spec)
+        }
+        "ElectricResistanceWaterHeater" => {
+            let mut spec = water_heater_spec(&entry["properties"]);
+            name.clone_into(&mut spec.name);
+            EquipmentSpec::ElectricResistanceWaterHeater(spec)
+        }
+        "HeatPumpWaterHeater" => {
+            let mut spec = heat_pump_water_heater_spec(&entry["properties"]);
+            name.clone_into(&mut spec.name);
+            EquipmentSpec::HeatPumpWaterHeater(spec)
+        }
+        _ => EquipmentSpec::Hvac(hvac_spec(&entry["hvac"])),
+    }
+}
+
+/// The whole dwelling of a reference run and its schedule, repeated
+/// `repeats` times end to end: once for the comparison with OCHRE, more
+/// often for a long run.
+pub fn house(run: &Value, repeats: usize) -> (DwellingSpec, ScheduleTable) {
+    let steps = usize::try_from(run["steps"].as_u64().expect("steps")).expect("usize");
+    let step_s = u32::try_from(run["step_s"].as_u64().expect("step_s")).expect("u32");
+    let spec = DwellingSpec {
+        name: "house".to_owned(),
+        time: TimeGrid::new(step_s, steps * repeats),
+        equipment: run["equipment"]
+            .as_array()
+            .expect("equipment")
+            .iter()
+            .map(house_equipment_spec)
+            .collect(),
+        envelope: Some(envelope_spec(run)),
+        options: ModelOptions::default(),
+    };
+    let mut schedule = ScheduleTable::new();
+    for (column, values) in run["schedule"].as_object().expect("a schedule") {
+        schedule.insert(column.clone(), numbers(values).repeat(repeats));
+    }
+    (spec, schedule)
 }

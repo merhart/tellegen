@@ -86,7 +86,7 @@ fn rule(observation: &Observation) -> Result<Action, String> {
     let battery = observation
         .devices
         .iter()
-        .find(|d| d.name == "Battery")
+        .find(|d| &*d.name == "Battery")
         .ok_or("no battery")?;
     let storage = battery.storage.ok_or("the battery has a storage view")?;
     // The meter without the battery in the step before, as a guess for this one.
@@ -151,7 +151,7 @@ fn a_strategy_sees_the_step_before_and_the_prices_ahead() {
     // 05:45 sees the price rise at 06:00.
     assert_eq!(seen[23].import_price, 0.15);
     assert_eq!(seen[23].import_price_ahead[0], 0.30);
-    let names: Vec<&str> = seen[0].devices.iter().map(|d| d.name.as_str()).collect();
+    let names: Vec<&str> = seen[0].devices.iter().map(|d| &*d.name).collect();
     assert_eq!(names, ["MELs", "PV", "Battery"]);
     assert!(seen[0].devices[0].storage.is_none());
     assert_eq!(

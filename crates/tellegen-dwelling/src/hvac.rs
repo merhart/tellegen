@@ -23,7 +23,7 @@ use crate::equipment::{Control, Core, EndUse, EquipmentResult, OFF, ON, ON_OFF};
 use crate::error::DwellingError;
 use crate::model::{coil, psychro};
 use crate::request::{ModelOptions, TimeGrid, ZipChoice};
-use crate::schedule::ScheduleTable;
+use crate::schedule::{Column, ScheduleTable};
 use crate::water_heater::zip_data;
 
 /// Heat capacity of air in kJ/kg-K, as `HVAC.py` has it.
@@ -542,6 +542,9 @@ pub struct Hvac {
     n_speeds: usize,
     speed: Speed,
     capacity_list: Vec<f64>,
+    /// The capacity of every speed in the step's conditions, under ideal
+    /// capacity; kept between steps to save the allocation.
+    capacities: Vec<f64>,
     eir_list: Vec<f64>,
     flow_rate_list: Vec<f64>,
     fan_power_list: Vec<f64>,
@@ -582,11 +585,11 @@ pub struct Hvac {
     /// temperature in degrees C.
     boiler: Option<(bool, f64)>,
     pan_heater_on: bool,
-    setpoints: Vec<f64>,
-    deadbands: Option<Vec<f64>>,
-    ambient: Option<Vec<f64>>,
-    ambient_humidity_ratio: Option<Vec<f64>>,
-    ambient_pressure: Option<Vec<f64>>,
+    setpoints: Column,
+    deadbands: Option<Column>,
+    ambient: Option<Column>,
+    ambient_humidity_ratio: Option<Column>,
+    ambient_pressure: Option<Column>,
     /// The setpoint and deadband of the step, after any control signal.
     step_setpoint: f64,
     step_deadband: Option<f64>,
@@ -601,15 +604,8 @@ fn column(
     schedule: &ScheduleTable,
     key: &str,
     steps: usize,
-) -> Result<Option<Vec<f64>>, DwellingError> {
-    match schedule.column(key) {
-        None => Ok(None),
-        Some(values) if values.len() == steps => Ok(Some(values.to_vec())),
-        Some(values) => Err(DwellingError::Schedule(format!(
-            "column `{key}` has {} values for {steps} time steps",
-            values.len()
-        ))),
-    }
+) -> Result<Option<Column>, DwellingError> {
+    schedule.for_steps(key, steps)
 }
 
 impl Hvac {
@@ -937,6 +933,7 @@ impl Hvac {
                 (condensing, if condensing { 65.56 } else { 82.22 })
             }),
             pan_heater_on: false,
+            capacities: Vec::with_capacity(capacity_list.len()),
             capacity_list,
             eir_list,
             flow_rate_list,
@@ -1054,6 +1051,16 @@ impl Hvac {
         &self.core.mode_cycles
     }
 
+    /// Active power in kW, reactive power in kvar and gas in therms per
+    /// hour, as the last `update_model` left them.
+    pub(crate) fn power(&self) -> (f64, f64, f64) {
+        (
+            self.core.electric_kw,
+            self.core.reactive_kvar,
+            self.core.gas_therms_per_hour,
+        )
+    }
+
     pub fn result(&self) -> EquipmentResult {
         self.core.result()
     }
@@ -1123,7 +1130,7 @@ impl Hvac {
 
     fn model_error(&self, message: impl Into<String>) -> DwellingError {
         DwellingError::Model {
-            equipment: self.core.name.clone(),
+            equipment: self.core.name.to_string(),
             message: message.into(),
         }
     }
@@ -1143,7 +1150,7 @@ impl Hvac {
     ) -> Result<Option<usize>, DwellingError> {
         let ideal = self.use_ideal_capacity;
         let needs_ideal = |what: &str| DwellingError::Model {
-            equipment: self.core.name.clone(),
+            equipment: self.core.name.to_string(),
             message: format!("Cannot set {what}. Set `use_ideal_capacity` to True."),
         };
         if let Some(backup) = &mut self.backup {
@@ -1561,14 +1568,15 @@ impl Hvac {
                 .startup_cap_mult = multiplier;
             return Ok(capacity * multiplier);
         }
-        let capacities: Vec<f64> = (0..=self.n_speeds)
-            .map(|speed| self.biquadratic(true, speed, 1.0))
-            .collect();
+        // The capacity of every speed, in a vector kept between steps.
+        let mut capacities = std::mem::take(&mut self.capacities);
+        capacities.clear();
+        capacities.extend((0..=self.n_speeds).map(|speed| self.biquadratic(true, speed, 1.0)));
         if capacities.windows(2).any(|pair| pair[1] <= pair[0]) {
             return Err(self.model_error("capacity does not rise with the speed"));
         }
         let capacity = self.base_capacity(envelope);
-        self.speed = if capacity <= capacities[1] {
+        let speed = if capacity <= capacities[1] {
             // Under the lowest speed's capacity: that speed at part load.
             Speed::Fraction(capacity / capacities[1])
         } else if capacity >= capacities[self.n_speeds] {
@@ -1581,6 +1589,8 @@ impl Hvac {
                 low as f64 + (capacity - capacities[low]) / (capacities[high] - capacities[low]),
             )
         };
+        self.speed = speed;
+        self.capacities = capacities;
         Ok(capacity)
     }
 
@@ -1697,7 +1707,7 @@ impl Hvac {
             self.coil_input_wb =
                 psychro::t_wet_bulb_from_hum_ratio(self.coil_input_db, w_in, pressure)?;
         } else if let Some(humidity) = humidity {
-            self.coil_input_wb = humidity.wet_bulb_c();
+            self.coil_input_wb = humidity.wet_bulb_c()?;
         } else {
             self.coil_input_wb =
                 psychro::t_wet_bulb_from_hum_ratio(self.coil_input_db, w_in, pressure)?;
