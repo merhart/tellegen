@@ -17,6 +17,8 @@ const HIGH_ELECTRIC_KW: f64 = 20.0;
 /// Above this electric power OCHRE stops, in kW.
 const MAX_ELECTRIC_KW: f64 = 40.0;
 /// Above this gas power OCHRE warns, in therms/hour.
+/// OCHRE's `kwh_to_therms`, to the digit its unit conversion returns.
+const KWH_TO_THERMS: f64 = 0.034121411564883755;
 const HIGH_GAS_THERMS_PER_HOUR: f64 = 0.5;
 /// Above this gas power OCHRE stops, in therms/hour.
 const MAX_GAS_THERMS_PER_HOUR: f64 = 1.0;
@@ -40,6 +42,10 @@ pub struct ScheduledLoad {
     /// OCHRE's schedule iterator does.
     next_row: usize,
     steps: usize,
+    sensible_gain_fraction: f64,
+    latent_gain_fraction: f64,
+    sensible_gain_w: f64,
+    latent_gain_w: f64,
     warnings: Vec<String>,
 }
 
@@ -94,6 +100,10 @@ impl ScheduledLoad {
             row: 0,
             next_row: 0,
             steps: time.steps,
+            sensible_gain_fraction: spec.sensible_gain_fraction,
+            latent_gain_fraction: spec.latent_gain_fraction,
+            sensible_gain_w: 0.0,
+            latent_gain_w: 0.0,
             warnings: Vec::new(),
         })
     }
@@ -157,8 +167,20 @@ impl ScheduledLoad {
         };
         self.core.set_mode(Some(mode), voltage);
         self.calculate_power();
+        // `Equipment.calculate_power_and_heat`: a share of the power, before
+        // the voltage model, is heat for the zone.
+        let total_power_w =
+            (self.core.electric_kw + self.core.gas_therms_per_hour / KWH_TO_THERMS) * 1000.0;
+        self.sensible_gain_w = total_power_w * self.sensible_gain_fraction;
+        self.latent_gain_w = total_power_w * self.latent_gain_fraction;
         self.core.run_zip(voltage);
         Ok(())
+    }
+
+    /// Sensible and latent heat in W the device gives its zone, as the last
+    /// `update_model` left them.
+    pub fn gains_w(&self) -> (f64, f64) {
+        (self.sensible_gain_w, self.latent_gain_w)
     }
 
     /// The device as the last `update_model` left it.

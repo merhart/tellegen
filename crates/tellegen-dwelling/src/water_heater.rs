@@ -100,6 +100,8 @@ struct HeatPump {
     /// Share of the heater's heat exchange with its surroundings that does
     /// not reach the zone.
     lost_heat_fraction: f64,
+    /// Share of the sensible gain that goes to the interior walls.
+    wall_heat_fraction: f64,
     /// Share of the heat pump's heat each tank node takes, from the top; the
     /// same weights give the water temperature at the condenser.
     nodes: Vec<f64>,
@@ -124,6 +126,9 @@ pub struct WaterHeater {
     capacity_rated_w: f64,
     delivered_heat_w: f64,
     sensible_gain_w: f64,
+    /// The sensible gain before the tank's losses were added: what OCHRE
+    /// gives the zone.
+    zone_sensible_gain_w: f64,
     setpoint_c: f64,
     max_temperature_c: f64,
     setpoint_ramp_rate: Option<f64>,
@@ -314,6 +319,7 @@ impl WaterHeater {
             capacity_rated_w: spec.capacity_w,
             delivered_heat_w: 0.0,
             sensible_gain_w: 0.0,
+            zone_sensible_gain_w: 0.0,
             setpoint_c: spec.setpoint_c,
             max_temperature_c: spec.max_tank_temperature_c,
             setpoint_ramp_rate: spec.max_setpoint_ramp_rate_c_per_min,
@@ -411,6 +417,7 @@ impl WaterHeater {
             fan_w: spec.fan_power_w,
             shr_nominal: spec.sensible_heat_ratio,
             lost_heat_fraction: 1.0 - spec.interaction_factor,
+            wall_heat_fraction: spec.wall_interaction_factor,
             nodes,
             latent_gain_w: 0.0,
         });
@@ -448,6 +455,19 @@ impl WaterHeater {
     /// dries the air.
     pub fn latent_gain_w(&self) -> f64 {
         self.heat_pump.as_ref().map_or(0.0, |hp| hp.latent_gain_w)
+    }
+
+    /// What OCHRE's `add_gains_to_zone` gives a zone in the step: sensible
+    /// heat in W, latent heat in W, and the share of the sensible heat that
+    /// goes to the interior walls. OCHRE adds the gains before the tank
+    /// updates, so they do not hold the tank's heat loss of the step, which
+    /// `sensible_gain_w` reports.
+    pub fn zone_gains_w(&self) -> (f64, f64, f64) {
+        let wall = self
+            .heat_pump
+            .as_ref()
+            .map_or(0.0, |hp| hp.wall_heat_fraction);
+        (self.zone_sensible_gain_w, self.latent_gain_w(), wall)
     }
 
     /// "Water Heating Deadband Upper Limit (C)": the setpoint in force.
@@ -538,6 +558,8 @@ impl WaterHeater {
         };
         self.core.set_mode(mode, voltage);
         let heats = self.calculate_power_and_heat();
+        // OCHRE adds the gains to the zone here, before the tank updates.
+        self.zone_sensible_gain_w = self.sensible_gain_w;
         self.tank.update_model(Some(&heats))?;
         // The tank's losses warm the room as the heater's own do.
         let kept = self

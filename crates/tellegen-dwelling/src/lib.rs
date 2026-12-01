@@ -35,8 +35,9 @@
 //! system behind its inverter, with its power given, and the appliances
 //! that run in events read from their schedule. The building envelope
 //! ([`envelope`]) and the heating and cooling equipment ([`hvac`]) are
-//! translated and run together, a device with its envelope; a [`Dwelling`]
-//! does not hold them yet.
+//! translated too; a [`Dwelling`] with an envelope in its description is a
+//! whole house, compared with the dwellings OCHRE builds from its sample
+//! building files.
 //!
 //! # For a controller
 //!

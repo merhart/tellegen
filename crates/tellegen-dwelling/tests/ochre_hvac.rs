@@ -7,96 +7,17 @@
 mod common;
 
 use common::{
-    check_row, control, envelope_spec, numbers, parse, schedule_table, strings, Deviation,
+    check_row, control, envelope_spec, hvac_spec, parse, schedule_table, strings, Deviation,
 };
 use serde_json::Value;
 use tellegen_dwelling::envelope::{Envelope, ZoneName};
-use tellegen_dwelling::{
-    BackupSpec, Control, Hvac, HvacKind, HvacSpec, ModelOptions, TimeGrid, TwoSpeedControl,
-};
+use tellegen_dwelling::{Control, Hvac, ModelOptions, TimeGrid};
 
 /// Agreement required, relative to the larger of 1 and the reference. A run
 /// is up to 240 steps of envelope and device, each step feeding the next.
 const TOLERANCE: f64 = 1e-10;
 /// Capacities and heat gains in W are compared relative to 1 kW.
 const HEAT_SCALE_W: f64 = 1000.0;
-
-fn kind(name: &str) -> HvacKind {
-    match name {
-        "Generic Heater" => HvacKind::GenericHeater,
-        "Generic Cooler" => HvacKind::GenericCooler,
-        "Electric Furnace" => HvacKind::ElectricFurnace,
-        "Electric Boiler" => HvacKind::ElectricBoiler,
-        "Electric Baseboard" => HvacKind::ElectricBaseboard,
-        "Gas Furnace" => HvacKind::GasFurnace,
-        "Gas Boiler" => HvacKind::GasBoiler,
-        "Air Conditioner" => HvacKind::AirConditioner,
-        "Room AC" => HvacKind::RoomAc,
-        "ASHP Cooler" => HvacKind::AshpCooler,
-        "MSHP Cooler" => HvacKind::MshpCooler,
-        "Heat Pump Heater" => HvacKind::HeatPumpHeater,
-        "ASHP Heater" => HvacKind::AshpHeater,
-        "MSHP Heater" => HvacKind::MshpHeater,
-        other => panic!("unknown equipment {other}"),
-    }
-}
-
-fn hvac_spec(hvac: &Value) -> HvacSpec {
-    let number = |key: &str| hvac[key].as_f64().unwrap_or_else(|| panic!("no {key}"));
-    let name = hvac["kind"].as_str().expect("a name");
-    let backup = hvac["backup"].as_object().map(|backup| {
-        let value = |key: &str| backup.get(key).and_then(Value::as_f64);
-        BackupSpec {
-            capacity_w: value("Backup Capacity (W)").expect("a capacity"),
-            eir: value("Backup EIR (-)").unwrap_or(1.0),
-            heat_pump_lockout_temperature_c: Some(
-                value("Heat Pump Lockout Temperature (C)").unwrap_or(-17.78),
-            ),
-            lockout_temperature_c: value("Backup Lockout Temperature (C)").unwrap_or(4.44),
-            setpoint_offset_c: value("Backup Setpoint Offset (C)"),
-            lockout_time_min: value("Backup Lockout Time (minutes)").unwrap_or(0.0),
-            soft_lockout_time_min: value("Backup Soft Lockout Time (minutes)"),
-            minimum_on_time_min: value("Minimum Backup On Time (minutes)").unwrap_or(0.0),
-        }
-    });
-    HvacSpec {
-        kind: kind(name),
-        capacity_w: numbers(&hvac["capacity_w"]),
-        eir: numbers(&hvac["eir"]),
-        shr: (!hvac["shr"].is_null()).then(|| numbers(&hvac["shr"])),
-        rated_auxiliary_power_w: number("rated_auxiliary_power_w"),
-        minimum_capacity_w: number("minimum_capacity_w"),
-        conditioned_space_fraction: number("conditioned_space_fraction"),
-        duct_dse: number("duct_dse"),
-        duct_zone: hvac["duct_zone"].as_str().map(|zone| match zone {
-            "Indoor" => ZoneName::Indoor,
-            "Foundation" => ZoneName::Foundation,
-            "Garage" => ZoneName::Garage,
-            "Attic" => ZoneName::Attic,
-            other => panic!("unknown zone {other}"),
-        }),
-        basement_airflow_ratio: number("basement_airflow_ratio"),
-        deadband_k: number("deadband_k"),
-        deadband_offset: number("deadband_offset"),
-        use_ideal_capacity: Some(hvac["use_ideal_capacity"].as_bool().expect("a flag")),
-        minimum_on_time_min: number("minimum_on_time_min"),
-        minimum_off_time_min: number("minimum_off_time_min"),
-        two_speed_control: match hvac["two_speed_control"].as_str() {
-            None | Some("Time") => TwoSpeedControl::Time,
-            Some("Time2") => TwoSpeedControl::Time2,
-            Some("Setpoint") => TwoSpeedControl::Setpoint,
-            Some(other) => panic!("unknown control type {other}"),
-        },
-        minimum_low_time_min: number("minimum_low_time_min"),
-        minimum_high_time_min: number("minimum_high_time_min"),
-        startup_capacity_degradation: number("startup_capacity_degradation"),
-        disable_biquadratics: hvac["disable_biquadratics"].as_bool().expect("a flag"),
-        disable_part_load_factor: hvac["disable_part_load_factor"].as_bool().expect("a flag"),
-        backup,
-        // The row of OCHRE's ZIP table for the device, as OCHRE's dwelling takes it.
-        zip: tellegen_dwelling::ZipChoice::Table,
-    }
-}
 
 fn compare_run(run: &Value) {
     let name = run["name"].as_str().expect("a name");
@@ -124,8 +45,8 @@ fn compare_run(run: &Value) {
         let signal = control(&run["control"][step]).unwrap_or_default();
         let fail = |e| panic!("{name} at {step}: {e}");
         envelope.update_inputs().unwrap_or_else(fail);
-        hvac.update_inputs(1.0).unwrap_or_else(fail);
-        hvac.update_model(&mut envelope, &signal)
+        hvac.update_inputs().unwrap_or_else(fail);
+        hvac.update_model(&mut envelope, 1.0, Some(&signal))
             .unwrap_or_else(fail);
         envelope.update_model();
         envelope.update_results().unwrap_or_else(fail);

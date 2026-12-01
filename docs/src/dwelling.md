@@ -42,10 +42,12 @@ gives them, and that sampling is not translated. Gas and tankless water heaters 
 generators are not translated yet. Neither is duty cycle control of a water
 heater or of heating and cooling equipment from outside.
 
-The building envelope and the heating and cooling equipment are translated
-and run together, a device with its envelope, as `tests/ochre_hvac.rs` shows.
-A `Dwelling` does not hold them yet. Of the HVAC module three things are left
-to the caller: the ratings of a multi-speed device per speed, which OCHRE
+A dwelling may have an `envelope`. Then it computes its indoor temperature
+and humidity, its devices give their heat to the living space, the water
+heater stands in it, and heating and cooling equipment (`"kind": "hvac"`)
+acts on it. OCHRE's initialization run before the first time step is not
+translated; the indoor temperature at the start is given. Of the HVAC module
+three things are left to the caller: the ratings of a multi-speed device per speed, which OCHRE
 looks up in `HVAC Multispeed Parameters.csv`; the efficiency of the ducts,
 which OCHRE computes by ASHRAE 152; and nothing is offered for OCHRE's
 equivalent battery model of HVAC, which OCHRE marks as unfinished.
@@ -208,9 +210,9 @@ gives no reactive power; `{"custom": {...}}` states the seven values.
   grid: the dwelling switches its electric devices off, and gas-fired devices
   keep running.
 - `indoor_temperature_c`: the air around the water heater. An OCHRE dwelling
-  takes it from its envelope; until a dwelling holds its envelope the host
-  gives it here, or leaves it out and the schedule column
-  `Zone Temperature (C)` is used.
+  takes it from its envelope, and so does a dwelling here that has one.
+  Without an envelope the host gives it here, or leaves it out and the
+  schedule column `Zone Temperature (C)` is used.
 - `control`: signals by device name or by end-use name (`Water Heating`,
   `EV`, `Battery`, `Lighting`, `Other`). A device takes the signal under its own name, else
   the one under its end use. A scheduled load accepts `load_fraction`,
@@ -455,6 +457,23 @@ and disabled speeds. Over 2,472 steps every mode and the time in it are
 equal, and power, capacity, efficiency, sensible heat ratio, speed and all
 zone temperatures agree within 1e-10 (3e-12 seen; 2e-11 of a kW for heat).
 
+Whole dwellings are compared with the `Dwelling` objects OCHRE builds from
+the HPXML and schedule files of its two sample buildings: envelope, heat
+pump, heat pump or resistance water heater, washer, dryer, dishwasher, range,
+refrigerator, lighting, plug loads and a ventilation fan. Five runs, winter
+and summer, at one and at 15 minutes, one with a grid outage of two hours and
+control signals by end use. At each of 768 steps the totals, every device's
+power and mode, all zone temperatures, the net heat gain of every zone, the
+indoor humidity and the water tank's temperatures agree within 1e-10 (7e-12
+seen).
+
+Two things about heat gains show in that comparison, and the crate
+reproduces them. OCHRE places every device of a dwelling in the living
+space: exterior and garage lighting warm it at full power, and a water
+heater that the building file puts in the garage stands indoors. And a water
+heater gives its zone the heat it loses in conversion but not what its tank
+loses, although it reports the sum.
+
 Reading and comparing found three things in OCHRE 0.9.2 that a user of
 control signals should know; the crate reproduces them. A `load_fraction` of
 0 does not switch off equipment behind a thermostat, and under ideal capacity
@@ -476,5 +495,5 @@ Three kinds of reference run exist, and each file names its own: OCHRE's
 public update call; a device run with the voltage written into its schedule,
 the only way to reach OCHRE's ZIP equations at a voltage other than 1; and
 OCHRE's `Dwelling` update methods on a dwelling built without an envelope,
-which a complete OCHRE dwelling replaces once a dwelling here holds envelope
-and HVAC. `validation/dwelling/README.md` describes how to write the files again.
+kept for what the sample buildings lack: a battery, PV and a per-unit
+voltage. `validation/dwelling/README.md` describes how to write the files again.

@@ -3,8 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::envelope::EnvelopeSpec;
 use crate::equipment::{EndUse, InverterPriority};
 use crate::error::DwellingError;
+use crate::hvac::HvacSpec;
 use crate::zip::{ZipAssignment, ZipModel};
 
 /// The time grid of a run: equal steps, counted from zero.
@@ -100,6 +102,14 @@ pub struct ScheduledLoadSpec {
     pub end_use: EndUse,
     #[serde(default)]
     pub zip: ZipChoice,
+    /// OCHRE's "Convective Gain Fraction (-)" plus "Radiative Gain Fraction
+    /// (-)": the share of the device's power that warms the living space
+    /// of a dwelling with an envelope.
+    #[serde(default)]
+    pub sensible_gain_fraction: f64,
+    /// OCHRE's "Latent Gain Fraction (-)": the share that moistens it.
+    #[serde(default)]
+    pub latent_gain_fraction: f64,
     /// OCHRE's "<end use> Minimum On Time", in seconds where OCHRE takes minutes.
     #[serde(default)]
     pub min_on_s: u64,
@@ -115,6 +125,8 @@ impl ScheduledLoadSpec {
             name: name.into(),
             end_use,
             zip: ZipChoice::Table,
+            sensible_gain_fraction: 0.0,
+            latent_gain_fraction: 0.0,
             min_on_s: 0,
             min_off_s: 0,
         }
@@ -541,6 +553,14 @@ pub struct EventLoadSpec {
     pub name: String,
     #[serde(default)]
     pub zip: ZipChoice,
+    /// OCHRE's "Convective Gain Fraction (-)" plus "Radiative Gain Fraction
+    /// (-)": the share of the device's power that warms the living space
+    /// of a dwelling with an envelope.
+    #[serde(default)]
+    pub sensible_gain_fraction: f64,
+    /// OCHRE's "Latent Gain Fraction (-)": the share that moistens it.
+    #[serde(default)]
+    pub latent_gain_fraction: f64,
     /// OCHRE's "Other Minimum On Time", in seconds.
     #[serde(default)]
     pub min_on_s: u64,
@@ -555,6 +575,8 @@ impl EventLoadSpec {
         Self {
             name: name.into(),
             zip: ZipChoice::Table,
+            sensible_gain_fraction: 0.0,
+            latent_gain_fraction: 0.0,
             min_on_s: 0,
             min_off_s: 0,
         }
@@ -583,6 +605,10 @@ fn default_sensible_heat_ratio() -> f64 {
 
 fn default_interaction_factor() -> f64 {
     0.75
+}
+
+fn default_wall_interaction_factor() -> f64 {
+    0.5
 }
 
 fn default_heat_pump_min_on_s() -> u64 {
@@ -627,6 +653,11 @@ pub struct HeatPumpWaterHeaterSpec {
     /// that reaches the zone. OCHRE's default for a heater indoors.
     #[serde(default = "default_interaction_factor")]
     pub interaction_factor: f64,
+    /// "HPWH Wall Interaction Factor (-)": the share of the heat it gives
+    /// the zone that goes to the interior walls, in a dwelling with an
+    /// envelope.
+    #[serde(default = "default_wall_interaction_factor")]
+    pub wall_interaction_factor: f64,
     /// Never use the resistance elements.
     #[serde(default)]
     pub hp_only_mode: bool,
@@ -682,6 +713,7 @@ impl HeatPumpWaterHeaterSpec {
             fan_power_w: default_fan_power_w(),
             sensible_heat_ratio: default_sensible_heat_ratio(),
             interaction_factor: default_interaction_factor(),
+            wall_interaction_factor: default_wall_interaction_factor(),
             hp_only_mode: false,
             capacity_w: default_capacity_w(),
             efficiency: default_efficiency(),
@@ -710,6 +742,8 @@ pub enum EquipmentSpec {
     ElectricVehicle(ElectricVehicleSpec),
     Pv(PvSpec),
     EventBased(EventLoadSpec),
+    /// Heating or cooling equipment; the dwelling needs an `envelope`.
+    Hvac(HvacSpec),
 }
 
 impl EquipmentSpec {
@@ -722,6 +756,7 @@ impl EquipmentSpec {
             EquipmentSpec::ElectricVehicle(spec) => &spec.name,
             EquipmentSpec::Pv(spec) => &spec.name,
             EquipmentSpec::EventBased(spec) => &spec.name,
+            EquipmentSpec::Hvac(spec) => spec.device.name(),
         }
     }
 }
@@ -741,6 +776,10 @@ pub struct DwellingSpec {
     pub name: String,
     pub time: TimeGrid,
     pub equipment: Vec<EquipmentSpec>,
+    /// The building around the devices. With it the dwelling computes its
+    /// indoor temperature, and devices give their heat to its zones.
+    #[serde(default)]
+    pub envelope: Option<EnvelopeSpec>,
     #[serde(default)]
     pub options: ModelOptions,
 }

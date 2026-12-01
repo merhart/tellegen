@@ -44,9 +44,9 @@ Each reference file names one of these in `meta.drive`.
   `update_model()`. OCHRE 0.9.2 does not copy the voltage input into a device's
   schedule, so its ZIP equations run at a voltage other than 1 only this way.
 - `dwelling_harness`: the unmodified `Dwelling.update` on a Dwelling built
-  without `Dwelling.__init__`, holding scheduled loads and no envelope. A
-  complete OCHRE Dwelling replaces it once the crate's dwelling holds
-  envelope and HVAC.
+  without `Dwelling.__init__`, holding devices and no envelope. It serves for
+  what OCHRE's sample buildings lack: a battery, PV and voltages other than
+  1. `dwelling.json` holds complete OCHRE Dwellings, driven as `public`.
 
 For the RC models the script also writes exact discrete matrices, computed
 with mpmath at 60 digits from OCHRE's continuous matrices. mpmath is not an
@@ -86,6 +86,18 @@ OCHRE dependency; it is in `requirements.lock` for this purpose only.
   cm^2 as if it were in ft^2, the unit of the ResStock code it follows. The
   area for natural ventilation is therefore 10.76 times smaller than the
   windows give. `envelope.json` records it in its summer runs.
+- **Every device stands in the living space.** `Equipment.__init__` chooses
+  the zone from the device's name ("Exterior", "Garage", "Basement") before
+  the name is set, so it tests the class's default name and every device gets
+  the indoor zone. Exterior and garage lighting give the living space all of
+  their power as heat. A water heater's "Zone" property is not read either;
+  the sample building's heater in the garage stands indoors. `dwelling.json`
+  records the zone of every device.
+- **A water tank's losses do not warm the house.** `Equipment.update_model`
+  adds a device's gains to its zone before it updates the device's
+  sub-models, and `WaterHeater` adds the tank's heat loss to its gains after.
+  The zone gets the gains without the tank's loss; "Water Heating Total
+  Sensible Heat Gain (W)" reports them with it.
 - **A load fraction of 0 does not switch heating off.** `HVAC.update_external_control`
   turns "Load Fraction" 0 into an external capacity of 0, which only the ideal
   capacity algorithm reads. Equipment behind a thermostat ignores the signal.
@@ -177,6 +189,16 @@ in the same order.
 
 The cooling coil functions are compared in `tests/ochre_coil.rs` within 1e-12;
 the largest difference seen is 9e-15.
+
+Whole dwellings are compared in `tests/ochre_house.rs` with `Dwelling`
+objects OCHRE builds from the HPXML and schedule files of its two sample
+buildings, with `initialization_time=None` and a numeric
+`initial_temp_setpoint`, so that nothing is drawn at random. The script
+records the properties OCHRE derived for every device, the schedule it
+loaded, and at each step the totals, every device's power and mode, the zone
+temperatures and net heat gains, the indoor humidity and the tank
+temperatures. Modes must be equal and values agree within 1e-10; the largest
+difference seen over five runs and 768 steps is 7e-12.
 
 Heating and cooling equipment is compared in `tests/ochre_hvac.rs`: 18 runs,
 each an OCHRE device that holds the `Envelope` of a sample building as its

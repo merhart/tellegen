@@ -2,19 +2,23 @@
 //!
 //! Translated from `Dwelling` of OCHRE 0.9.2 (`ochre/Dwelling.py`,
 //! BSD-3-Clause, `licenses/OCHRE-LICENSE`): `update_inputs`, `update_model`,
-//! `start_sub_update`, `finish_sub_update` and `generate_results`. The
-//! envelope, and with it the zone temperatures a dwelling hands to its
-//! equipment, is not translated yet.
+//! `start_sub_update`, `finish_sub_update` and `generate_results`. A
+//! dwelling may hold an envelope: then its devices give their heat to the
+//! envelope's zones, the water heater stands in the living space, and
+//! heating and cooling equipment acts on it. OCHRE's initialization run
+//! before the first time step is not translated.
 
 use std::collections::BTreeMap;
 
 use serde::Serialize;
 
 use crate::battery::Battery;
+use crate::envelope::Envelope;
 use crate::equipment::{Control, EndUse, EquipmentResult};
 use crate::error::DwellingError;
 use crate::ev::ElectricVehicle;
 use crate::event_load::EventLoad;
+use crate::hvac::Hvac;
 use crate::pv::Pv;
 use crate::request::{DwellingSpec, EquipmentSpec, ModelOptions, TimeGrid, VoltageInput};
 use crate::schedule::ScheduleTable;
@@ -33,6 +37,7 @@ pub enum Device {
     ElectricVehicle(Box<ElectricVehicle>),
     Pv(Box<Pv>),
     EventBased(Box<EventLoad>),
+    Hvac(Box<Hvac>),
 }
 
 impl Device {
@@ -41,6 +46,7 @@ impl Device {
         time: &TimeGrid,
         schedule: &ScheduleTable,
         options: &ModelOptions,
+        envelope: Option<&Envelope>,
     ) -> Result<Self, DwellingError> {
         match spec {
             EquipmentSpec::Scheduled(spec) => ScheduledLoad::new(spec, time, schedule, options)
@@ -62,6 +68,16 @@ impl Device {
             }
             EquipmentSpec::EventBased(spec) => EventLoad::new(spec, time, schedule, options)
                 .map(|load| Device::EventBased(Box::new(load))),
+            EquipmentSpec::Hvac(spec) => {
+                let envelope = envelope.ok_or_else(|| {
+                    DwellingError::InvalidRequest(format!(
+                        "`{}` needs a dwelling with an envelope",
+                        spec.device.name()
+                    ))
+                })?;
+                Hvac::new(spec, time, schedule, envelope, options)
+                    .map(|hvac| Device::Hvac(Box::new(hvac)))
+            }
         }
     }
 
@@ -73,6 +89,7 @@ impl Device {
             Device::ElectricVehicle(d) => d.name(),
             Device::Pv(d) => d.name(),
             Device::EventBased(d) => d.name(),
+            Device::Hvac(d) => d.name(),
         }
     }
 
@@ -84,6 +101,7 @@ impl Device {
             Device::ElectricVehicle(_) => EndUse::Ev,
             Device::Pv(_) => EndUse::Pv,
             Device::EventBased(_) => EndUse::Other,
+            Device::Hvac(d) => d.end_use(),
         }
     }
 
@@ -94,7 +112,8 @@ impl Device {
             | Device::Battery(_)
             | Device::ElectricVehicle(_)
             | Device::Pv(_)
-            | Device::EventBased(_) => true,
+            | Device::EventBased(_)
+            | Device::Hvac(_) => true,
         }
     }
 
@@ -106,6 +125,7 @@ impl Device {
             | Device::ElectricVehicle(_)
             | Device::Pv(_)
             | Device::EventBased(_) => false,
+            Device::Hvac(d) => d.is_gas(),
         }
     }
 
@@ -118,6 +138,7 @@ impl Device {
             Device::ElectricVehicle(d) => d.result(),
             Device::Pv(d) => d.result(),
             Device::EventBased(d) => d.result(),
+            Device::Hvac(d) => d.result(),
         }
     }
 
@@ -133,12 +154,21 @@ impl Device {
             Device::ElectricVehicle(d) => d.update_inputs(),
             Device::Pv(d) => d.update_inputs(),
             Device::EventBased(d) => d.update_inputs(),
+            Device::Hvac(d) => d.update_inputs(),
         }
     }
 
-    /// `Simulator.update_results` for the device.
-    fn update_results(&mut self) -> Result<(), DwellingError> {
+    /// `Simulator.update_results` for the device. Heating and cooling
+    /// equipment remembers the indoor temperature before the envelope
+    /// advances.
+    fn update_results(&mut self, envelope: Option<&Envelope>) -> Result<(), DwellingError> {
         match self {
+            Device::Hvac(d) => {
+                if let Some(envelope) = envelope {
+                    d.update_results(envelope);
+                }
+                Ok(())
+            }
             Device::Scheduled(_) | Device::Pv(_) | Device::EventBased(_) => Ok(()),
             Device::WaterHeater(d) => d.update_results(),
             Device::Battery(d) => {
@@ -152,19 +182,45 @@ impl Device {
         }
     }
 
+    /// `Equipment.update_model` for the device, with `add_gains_to_zone`
+    /// where the dwelling has an envelope. OCHRE puts every device of a
+    /// dwelling in the living space, whatever its name; batteries, vehicles
+    /// and PV systems give no heat.
     fn update_model(
         &mut self,
         voltage: f64,
         control: Option<&Control>,
+        envelope: Option<&mut Envelope>,
     ) -> Result<(), DwellingError> {
-        match self {
-            Device::Scheduled(d) => d.update_model(voltage, control),
-            Device::WaterHeater(d) => d.update_model(voltage, control),
-            Device::Battery(d) => d.update_model(voltage, control),
-            Device::ElectricVehicle(d) => d.update_model(voltage, control),
-            Device::Pv(d) => d.update_model(voltage, control),
-            Device::EventBased(d) => d.update_model(voltage, control),
+        let (sensible, latent, wall) = match self {
+            Device::Scheduled(d) => {
+                d.update_model(voltage, control)?;
+                let (sensible, latent) = d.gains_w();
+                (sensible, latent, 0.0)
+            }
+            Device::EventBased(d) => {
+                d.update_model(voltage, control)?;
+                let (sensible, latent) = d.gains_w();
+                (sensible, latent, 0.0)
+            }
+            Device::WaterHeater(d) => {
+                d.update_model(voltage, control)?;
+                d.zone_gains_w()
+            }
+            Device::Battery(d) => return d.update_model(voltage, control),
+            Device::ElectricVehicle(d) => return d.update_model(voltage, control),
+            Device::Pv(d) => return d.update_model(voltage, control),
+            Device::Hvac(d) => {
+                let envelope = envelope.ok_or_else(|| {
+                    DwellingError::State(format!("`{}` has no envelope", d.name()))
+                })?;
+                return d.update_model(envelope, voltage, control);
+            }
+        };
+        if let Some(envelope) = envelope {
+            envelope.add_indoor_gains(sensible, latent, wall);
         }
+        Ok(())
     }
 
     fn take_warnings(&mut self) -> Vec<String> {
@@ -175,6 +231,7 @@ impl Device {
             Device::ElectricVehicle(d) => d.take_warnings(),
             Device::Pv(d) => d.take_warnings(),
             Device::EventBased(d) => d.take_warnings(),
+            Device::Hvac(d) => d.take_warnings(),
         }
     }
 }
@@ -185,10 +242,10 @@ pub struct StepInputs {
     /// Per-unit voltage at the meter, OCHRE's "Voltage (-)"; 1 when absent.
     /// Zero is a dead grid.
     pub voltage_pu: Option<f64>,
-    /// OCHRE's "Indoor Temperature (C)": the air around the devices indoors,
-    /// which an OCHRE dwelling takes from its envelope. Until the envelope is
-    /// translated the host gives it here, or leaves it out and each device
-    /// reads the schedule column `Zone Temperature (C)`.
+    /// OCHRE's "Indoor Temperature (C)": the air around the devices indoors.
+    /// A dwelling with an envelope takes it from there and ignores this
+    /// one. Without an envelope the host gives it here, or leaves it out
+    /// and each device reads the schedule column `Zone Temperature (C)`.
     pub indoor_temperature_c: Option<f64>,
     /// OCHRE's "Indoor Wet Bulb Temperature (C)", which a heat pump water
     /// heater needs; given the same way, or read from the schedule column
@@ -220,6 +277,9 @@ pub struct StepResult {
     pub reactive_kvar: f64,
     /// OCHRE's "Total Gas Power (therms/hour)".
     pub gas_therms_per_hour: f64,
+    /// OCHRE's "Temperature - Indoor (C)" at the end of the step, for a
+    /// dwelling with an envelope.
+    pub indoor_temperature_c: Option<f64>,
     /// Every device, in the dwelling's order.
     pub equipment: Vec<EquipmentResult>,
     pub warnings: Vec<Warning>,
@@ -284,6 +344,7 @@ pub struct Dwelling {
     time: TimeGrid,
     options: ModelOptions,
     equipment: Vec<Device>,
+    envelope: Option<Envelope>,
     /// The next time step to run.
     step: usize,
     voltage: f64,
@@ -299,20 +360,31 @@ impl Dwelling {
     /// holds a column for every scheduled quantity.
     pub fn new(spec: &DwellingSpec, schedule: &ScheduleTable) -> Result<Self, DwellingError> {
         spec.validate()?;
+        let envelope = spec
+            .envelope
+            .as_ref()
+            .map(|envelope| Envelope::new(envelope, &spec.time, schedule))
+            .transpose()?;
         let mut equipment = spec
             .equipment
             .iter()
-            .map(|e| Device::new(e, &spec.time, schedule, &spec.options))
+            .map(|e| Device::new(e, &spec.time, schedule, &spec.options, envelope.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
-        // A battery follows the dwelling's power, so it updates after
+        // Heating and cooling with ideal capacity updates after the other
+        // devices, and a battery, which follows the dwelling's power, after
         // everything else; the order is otherwise as given.
-        equipment.sort_by_key(|device| matches!(device, Device::Battery(_)));
+        equipment.sort_by_key(|device| match device {
+            Device::Battery(_) => 2,
+            Device::Hvac(hvac) if hvac.use_ideal_capacity() => 1,
+            _ => 0,
+        });
         Ok(Self {
             name: spec.name.clone(),
             time: spec.time,
             options: spec.options,
             device_voltage: vec![1.0; equipment.len()],
             equipment,
+            envelope,
             step: 0,
             voltage: 1.0,
             total_p_kw: 0.0,
@@ -335,6 +407,11 @@ impl Dwelling {
 
     pub fn equipment(&self) -> &[Device] {
         &self.equipment
+    }
+
+    /// The building around the devices, when the dwelling has one.
+    pub fn envelope(&self) -> Option<&Envelope> {
+        self.envelope.as_ref()
     }
 
     /// The next time step to run; equal to `time().steps` when the run is over.
@@ -385,8 +462,21 @@ impl Dwelling {
         };
         self.device_voltage.fill(device_voltage);
         self.reset_totals();
+        // `Dwelling.update_inputs` hands the zone's temperatures to the
+        // devices that use them.
+        let (indoor_temperature_c, indoor_wet_bulb_c) = match &self.envelope {
+            Some(envelope) => (
+                Some(envelope.indoor_temperature_c()),
+                envelope.indoor_wet_bulb_c(),
+            ),
+            None => (indoor_temperature_c, indoor_wet_bulb_c),
+        };
         for device in &mut self.equipment {
             device.update_inputs(indoor_temperature_c, indoor_wet_bulb_c)?;
+        }
+        // The envelope is the last of OCHRE's sub-simulators.
+        if let Some(envelope) = &mut self.envelope {
+            envelope.update_inputs()?;
         }
         Ok(())
     }
@@ -412,6 +502,9 @@ impl Dwelling {
         // every electric device off and run the models again. Gas-fired
         // devices keep running.
         self.reset_totals();
+        if let Some(envelope) = &mut self.envelope {
+            envelope.reset_equipment_gains();
+        }
         for (device, voltage) in self.equipment.iter().zip(&mut self.device_voltage) {
             if device.is_electric() {
                 *voltage = 0.0;
@@ -429,7 +522,7 @@ impl Dwelling {
                 // updated so far, and that of the PV systems among them.
                 battery.set_dwelling_power(self.total_p_kw, pv_power_kw);
             }
-            device.update_model(*voltage, signals.get(device.name()))?;
+            device.update_model(*voltage, signals.get(device.name()), self.envelope.as_mut())?;
             let result = device.result();
             if matches!(device, Device::Pv(_)) {
                 pv_power_kw += result.electric_kw;
@@ -437,6 +530,9 @@ impl Dwelling {
             self.total_p_kw += result.electric_kw;
             self.total_q_kvar += result.reactive_kvar;
             self.total_gas_therms_per_hour += result.gas_therms_per_hour;
+        }
+        if let Some(envelope) = &mut self.envelope {
+            envelope.update_model();
         }
         Ok(())
     }
@@ -449,15 +545,23 @@ impl Dwelling {
             // As in OCHRE, a device reports before it advances, so a stored
             // energy in its result is the one at the start of the step.
             equipment_results.push(device.result());
-            device.update_results()?;
+            device.update_results(self.envelope.as_ref())?;
             let equipment = device.name().to_owned();
             warnings.extend(device.take_warnings().into_iter().map(|message| Warning {
                 equipment: equipment.clone(),
                 message,
             }));
         }
+        if let Some(envelope) = &mut self.envelope {
+            envelope.update_results()?;
+            warnings.extend(envelope.take_warnings().into_iter().map(|message| Warning {
+                equipment: "Envelope".to_owned(),
+                message,
+            }));
+        }
         let result = StepResult {
             step: self.step,
+            indoor_temperature_c: self.envelope.as_ref().map(Envelope::indoor_temperature_c),
             voltage_pu: self.voltage,
             electric_kw: self.total_p_kw,
             reactive_kvar: self.total_q_kvar,

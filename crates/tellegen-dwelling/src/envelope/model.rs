@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::envelope::boundary::{Boundary, BoundarySpec, Location, Surface};
 use crate::envelope::zone::{interior_radiation, Zone, ZoneName, ZoneSpec};
 use crate::error::DwellingError;
-use crate::model::humidity::dry_air_density;
+use crate::model::humidity::{dry_air_density, HumidityModel};
 use crate::model::linalg::Matrix;
 use crate::model::rc::{RcModel, RcParameters};
 use crate::request::TimeGrid;
@@ -586,6 +586,53 @@ impl Envelope {
             desired_indoor_c,
             &ratios,
         )
+    }
+
+    /// Wet bulb temperature of the living space in degrees C, where its
+    /// humidity is modeled.
+    pub fn indoor_wet_bulb_c(&self) -> Option<f64> {
+        self.zones[self.indoor]
+            .humidity
+            .as_ref()
+            .map(HumidityModel::wet_bulb_c)
+    }
+
+    /// `Equipment.add_gains_to_zone` for a device in the living space: add
+    /// sensible and latent heat in W to the step's gains. The share
+    /// `wall_fraction` of the sensible heat goes to the first interior wall
+    /// instead of the air, as a heat pump water heater's does; without an
+    /// interior wall it goes to the air too.
+    pub fn add_indoor_gains(&mut self, sensible_w: f64, latent_w: f64, wall_fraction: f64) {
+        let wall = self.zones[self.indoor]
+            .surfaces
+            .iter()
+            .copied()
+            .find(|s| self.boundaries[self.surfaces[*s].boundary].name == "Interior Wall")
+            .filter(|_| wall_fraction != 0.0);
+        let zone = &mut self.zones[self.indoor];
+        match wall {
+            Some(wall) => {
+                zone.internal_sens_gain += sensible_w * (1.0 - wall_fraction);
+                self.surfaces[wall].internal_gain += sensible_w * wall_fraction;
+            }
+            None => zone.internal_sens_gain += sensible_w,
+        }
+        zone.internal_latent_gain += latent_w;
+    }
+
+    /// Forget the gains devices added in the step, as OCHRE's dwelling does
+    /// before it runs its devices again without a grid. The schedule's
+    /// internal gains go with them.
+    pub fn reset_equipment_gains(&mut self) {
+        for zone in &mut self.zones {
+            zone.internal_sens_gain = 0.0;
+            zone.internal_latent_gain = 0.0;
+            zone.hvac_sens_gain = 0.0;
+            zone.hvac_latent_gain = 0.0;
+            for s in &zone.surfaces {
+                self.surfaces[*s].internal_gain = 0.0;
+            }
+        }
     }
 
     /// Warnings raised since the last call, oldest first.

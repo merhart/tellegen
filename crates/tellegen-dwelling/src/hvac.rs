@@ -236,7 +236,8 @@ pub struct BackupSpec {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct HvacSpec {
-    pub kind: HvacKind,
+    /// Which of OCHRE's HVAC classes the device is.
+    pub device: HvacKind,
     /// "Capacity (W)", one value per speed from the lowest.
     pub capacity_w: Vec<f64>,
     /// "EIR (-)": energy input per unit of capacity, one value per speed.
@@ -536,7 +537,7 @@ impl Hvac {
         envelope: &Envelope,
         options: &ModelOptions,
     ) -> Result<Self, DwellingError> {
-        let kind = spec.kind;
+        let kind = spec.device;
         let name = kind.name();
         let invalid =
             |message: String| DwellingError::InvalidRequest(format!("`{name}`: {message}"));
@@ -881,6 +882,15 @@ impl Hvac {
         self.kind
     }
 
+    pub fn end_use(&self) -> EndUse {
+        self.core.end_use
+    }
+
+    /// Whether the device burns gas; its fan is electric all the same.
+    pub fn is_gas(&self) -> bool {
+        self.kind.is_gas()
+    }
+
     pub fn use_ideal_capacity(&self) -> bool {
         self.use_ideal_capacity
     }
@@ -971,8 +981,8 @@ impl Hvac {
     }
 
     /// `Simulator.update_inputs`: move to the next time step and read its
-    /// schedule. `voltage` is the per-unit voltage the device sees.
-    pub fn update_inputs(&mut self, voltage: f64) -> Result<(), DwellingError> {
+    /// schedule.
+    pub fn update_inputs(&mut self) -> Result<(), DwellingError> {
         if self.next_row >= self.steps {
             return Err(DwellingError::State(format!(
                 "{} is past the last of its {} time steps",
@@ -981,7 +991,6 @@ impl Hvac {
         }
         self.row = self.next_row;
         self.next_row += 1;
-        self.voltage = voltage;
         self.step_setpoint = self.setpoints[self.row];
         self.step_deadband = self.deadbands.as_ref().map(|d| d[self.row]);
         Ok(())
@@ -989,16 +998,20 @@ impl Hvac {
 
     /// `Equipment.update_model`: decide the mode, compute capacity, power
     /// and heat, and add the heat to the envelope's zones. The envelope must
-    /// have had its `update_inputs` for the step.
+    /// have had its `update_inputs` for the step. `voltage` is what OCHRE
+    /// reads from the device's `current_schedule["Voltage (-)"]`, 1 when
+    /// absent; at 0 the device is off. It may run more than once in a time
+    /// step, as it does when a dwelling loses its grid.
     pub fn update_model(
         &mut self,
         envelope: &mut Envelope,
-        control: &Control,
+        voltage: f64,
+        control: Option<&Control>,
     ) -> Result<(), DwellingError> {
-        let requested = if control.is_empty() {
-            self.update_internal_control(envelope)?
-        } else {
-            self.update_external_control(envelope, control)?
+        self.voltage = voltage;
+        let requested = match control.filter(|c| !c.is_empty()) {
+            Some(control) => self.update_external_control(envelope, control)?,
+            None => self.update_internal_control(envelope)?,
         };
         self.core.set_mode(requested, self.voltage);
         self.calculate_power_and_heat(envelope)?;

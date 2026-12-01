@@ -50,12 +50,14 @@ Translated so far:
   chains between the zones (living space, attic, garage, foundation), solar
   gains, long-wave radiation outdoors and between the surfaces of a zone,
   infiltration, forced and natural ventilation, and the indoor humidity. It
-  runs by itself or with heating and cooling equipment.
+  runs by itself, with heating and cooling equipment, or inside a dwelling.
 - heating and cooling equipment acting on the envelope: gas and electric
   furnaces, boilers, baseboards, air conditioners and heat pumps with one,
   two or four speeds, a backup element, defrosting and ducts; behind a
-  thermostat or with ideal capacity. A `Dwelling` does not hold envelope and
-  HVAC yet; `tests/ochre_hvac.rs` shows how they step together.
+  thermostat or with ideal capacity.
+- whole dwellings: with an `envelope` in its description a dwelling computes
+  its indoor temperature, its devices warm it, and the result matches the
+  `Dwelling` OCHRE builds from a building file.
 - the equivalent battery model: every device that stores energy also
   reports itself as a battery (energy, range, maximum power, efficiency,
   baseline power), so a controller can treat them alike.

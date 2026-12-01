@@ -4,12 +4,11 @@
 
 mod common;
 
-use common::{control, numbers, parse, strings, Deviation};
-use serde_json::Value;
-use tellegen_dwelling::{
-    ElectricResistanceWaterHeaterSpec, HeatPumpWaterHeaterSpec, ModelOptions, ScheduleTable,
-    TimeGrid, WaterHeater, WaterTankSpec,
+use common::{
+    control, heat_pump_water_heater_spec, numbers, parse, strings, water_heater_spec, Deviation,
 };
+use serde_json::Value;
+use tellegen_dwelling::{ModelOptions, ScheduleTable, TimeGrid, WaterHeater};
 
 /// Agreement required of temperatures, duty cycles and electric power.
 const STATE: f64 = 1e-10;
@@ -20,87 +19,6 @@ const HEAT: f64 = 1e-8;
 /// in stored heat. Their agreement is measured against it, not against the
 /// few watts that remain.
 const HEAT_TERMS_W: f64 = 1000.0;
-
-fn spec(run: &Value) -> ElectricResistanceWaterHeaterSpec {
-    let properties = &run["properties"];
-    let number = |key: &str| properties.get(key).and_then(Value::as_f64);
-    let whole = |key: &str| properties.get(key).and_then(Value::as_u64);
-    let tank = WaterTankSpec {
-        volume_l: number("Tank Volume (L)").expect("volume"),
-        height_m: number("Tank Height (m)").expect("height"),
-        ua_w_per_k: number("UA (W/K)"),
-        heat_transfer_coefficient_w_per_m2_k: number("Heat Transfer Coefficient (W/m^2/K)"),
-        nodes: whole("water_nodes").map(|n| usize::try_from(n).expect("usize")),
-        initial_temperature_c: number("Initial Temperature (C)"),
-        mixed_delivery_temperature_c: number("Mixed Delivery Temperature (C)"),
-    };
-    let mut spec = ElectricResistanceWaterHeaterSpec::new(
-        tank,
-        number("Setpoint Temperature (C)").expect("setpoint"),
-    );
-    spec.deadband_k = number("Deadband Temperature (C)");
-    if let Some(capacity) = number("Capacity (W)") {
-        spec.capacity_w = capacity;
-    }
-    if let Some(efficiency) = number("Efficiency (-)") {
-        spec.efficiency = efficiency;
-    }
-    if let Some(max) = number("Max Tank Temperature (C)") {
-        spec.max_tank_temperature_c = max;
-    }
-    spec.max_setpoint_ramp_rate_c_per_min = number("Max Setpoint Ramp Rate (C/min)");
-    spec.max_power_kw = number("Max Power (kW)");
-    spec.use_ideal_capacity = properties
-        .get("use_ideal_capacity")
-        .and_then(Value::as_bool);
-    spec.min_on_s = whole("Water Heating Minimum On Time").unwrap_or(0) * 60;
-    spec.min_off_s = whole("Water Heating Minimum Off Time").unwrap_or(0) * 60;
-    spec
-}
-
-/// The heat pump water heater a reference run built: the resistance heater's
-/// properties, plus OCHRE's "HPWH" ones.
-fn heat_pump_spec(run: &Value) -> HeatPumpWaterHeaterSpec {
-    let base = spec(run);
-    let properties = &run["properties"];
-    let number = |key: &str| properties.get(key).and_then(Value::as_f64);
-    let minutes = |key: &str| properties.get(key).and_then(Value::as_u64).map(|m| m * 60);
-    let mut spec = HeatPumpWaterHeaterSpec::new(
-        base.tank,
-        base.setpoint_c,
-        number("HPWH COP (-)").expect("a COP"),
-    );
-    spec.deadband_k = base.deadband_k;
-    spec.capacity_w = base.capacity_w;
-    spec.efficiency = base.efficiency;
-    spec.max_tank_temperature_c = base.max_tank_temperature_c;
-    spec.max_setpoint_ramp_rate_c_per_min = base.max_setpoint_ramp_rate_c_per_min;
-    spec.max_power_kw = base.max_power_kw;
-    spec.use_ideal_capacity = base.use_ideal_capacity;
-    spec.min_on_s = base.min_on_s;
-    spec.min_off_s = base.min_off_s;
-    spec.heat_pump_capacity_w = number("HPWH Capacity (W)");
-    if let Some(power) = number("HPWH Power (W)") {
-        spec.heat_pump_power_w = power;
-    }
-    if let Some(shr) = number("HPWH SHR (-)") {
-        spec.sensible_heat_ratio = shr;
-    }
-    if let Some(factor) = number("HPWH Interaction Factor (-)") {
-        spec.interaction_factor = factor;
-    }
-    if let Some(seconds) = minutes("HPWH Minimum On Time (min)") {
-        spec.heat_pump_min_on_s = seconds;
-    }
-    if let Some(seconds) = minutes("HPWH Minimum Off Time (min)") {
-        spec.heat_pump_min_off_s = seconds;
-    }
-    spec.hp_only_mode = properties
-        .get("hp_only_mode")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    spec
-}
 
 #[test]
 fn water_heaters_match_ochre_at_every_step() {
@@ -150,8 +68,18 @@ fn compare(reference: &Value) {
             .get("HPWH COP (-)")
             .and_then(Value::as_f64);
         let mut heater = match nominal_cop {
-            Some(_) => WaterHeater::new_heat_pump(&heat_pump_spec(run), &time, &schedule, &options),
-            None => WaterHeater::new(&spec(run), &time, &schedule, &options),
+            Some(_) => WaterHeater::new_heat_pump(
+                &heat_pump_water_heater_spec(&run["properties"]),
+                &time,
+                &schedule,
+                &options,
+            ),
+            None => WaterHeater::new(
+                &water_heater_spec(&run["properties"]),
+                &time,
+                &schedule,
+                &options,
+            ),
         }
         .expect("the heater builds");
         // OCHRE warns of a low nominal COP while it builds the heater.

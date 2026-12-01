@@ -36,6 +36,7 @@ fn dwelling(reference: &Value) -> Dwelling {
         })
         .collect();
     let spec = DwellingSpec {
+        envelope: None,
         name: "harness".to_owned(),
         time: TimeGrid {
             step_s: 60,
@@ -199,6 +200,7 @@ fn voltage_to_equipment_leaves_ochre() {
     }
     let run = |voltage_input| {
         let spec = DwellingSpec {
+            envelope: None,
             name: "one load".to_owned(),
             time: TimeGrid {
                 step_s: 60,
@@ -277,6 +279,7 @@ fn a_dwelling_with_a_water_heater_matches_ochre() {
         })
         .collect();
     let spec = DwellingSpec {
+        envelope: None,
         name: "harness".to_owned(),
         time: TimeGrid::new(60, steps),
         equipment,
@@ -383,7 +386,8 @@ fn a_dwelling_with_a_water_heater_matches_ochre() {
                 Device::Battery(_)
                 | Device::ElectricVehicle(_)
                 | Device::Pv(_)
-                | Device::EventBased(_) => unreachable!("this dwelling has none of these"),
+                | Device::EventBased(_)
+                | Device::Hvac(_) => unreachable!("this dwelling has none of these"),
                 Device::Scheduled(load) => {
                     let rows = &reference["outputs"]["loads"][load.name()];
                     let expected = rows["electric_kw"][step].as_f64().expect("power");
@@ -458,6 +462,7 @@ fn a_dwelling_with_a_battery_matches_ochre_through_outages() {
         }
     }
     let spec = DwellingSpec {
+        envelope: None,
         name: "harness".to_owned(),
         time: TimeGrid::new(step_s, steps),
         equipment,
@@ -644,6 +649,7 @@ fn a_dwelling_with_pv_and_a_battery_matches_ochre() {
         })
         .collect();
     let spec = DwellingSpec {
+        envelope: None,
         name: "harness".to_owned(),
         time: TimeGrid::new(step_s, steps),
         equipment,

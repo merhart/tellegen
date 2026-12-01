@@ -7,7 +7,10 @@ use tellegen_dwelling::envelope::{
     BoundarySpec, EnvelopeSpec, ExternalRadiation, InfiltrationMethod, InternalRadiation, Location,
     OccupancySpec, ZoneName, ZoneSpec,
 };
-use tellegen_dwelling::ScheduleTable;
+use tellegen_dwelling::{
+    BackupSpec, ElectricResistanceWaterHeaterSpec, HeatPumpWaterHeaterSpec, HvacKind, HvacSpec,
+    ScheduleTable, TwoSpeedControl, WaterTankSpec,
+};
 use tellegen_dwelling::{Control, ZipChoice, ZipModel};
 
 /// Agreement required between this crate and OCHRE, relative to the larger of
@@ -416,5 +419,168 @@ pub fn check_row(
             Some(scale) => deviation.check_scaled(*here, expected, scale, &what, step),
             None => deviation.check(*here, expected, &what, step),
         }
+    }
+}
+
+/// An electric resistance water heater from OCHRE's property names.
+pub fn water_heater_spec(properties: &Value) -> ElectricResistanceWaterHeaterSpec {
+    let number = |key: &str| properties.get(key).and_then(Value::as_f64);
+    let whole = |key: &str| properties.get(key).and_then(Value::as_u64);
+    let tank = WaterTankSpec {
+        volume_l: number("Tank Volume (L)").expect("volume"),
+        height_m: number("Tank Height (m)").expect("height"),
+        ua_w_per_k: number("UA (W/K)"),
+        heat_transfer_coefficient_w_per_m2_k: number("Heat Transfer Coefficient (W/m^2/K)"),
+        nodes: whole("water_nodes").map(|n| usize::try_from(n).expect("usize")),
+        initial_temperature_c: number("Initial Temperature (C)"),
+        mixed_delivery_temperature_c: number("Mixed Delivery Temperature (C)"),
+    };
+    let mut spec = ElectricResistanceWaterHeaterSpec::new(
+        tank,
+        number("Setpoint Temperature (C)").expect("setpoint"),
+    );
+    spec.deadband_k = number("Deadband Temperature (C)");
+    if let Some(capacity) = number("Capacity (W)") {
+        spec.capacity_w = capacity;
+    }
+    if let Some(efficiency) = number("Efficiency (-)") {
+        spec.efficiency = efficiency;
+    }
+    if let Some(max) = number("Max Tank Temperature (C)") {
+        spec.max_tank_temperature_c = max;
+    }
+    spec.max_setpoint_ramp_rate_c_per_min = number("Max Setpoint Ramp Rate (C/min)");
+    spec.max_power_kw = number("Max Power (kW)");
+    spec.use_ideal_capacity = properties
+        .get("use_ideal_capacity")
+        .and_then(Value::as_bool);
+    spec.min_on_s = whole("Water Heating Minimum On Time").unwrap_or(0) * 60;
+    spec.min_off_s = whole("Water Heating Minimum Off Time").unwrap_or(0) * 60;
+    spec
+}
+
+/// The heat pump water heater a reference run built: the resistance heater's
+/// properties, plus OCHRE's "HPWH" ones.
+pub fn heat_pump_water_heater_spec(properties: &Value) -> HeatPumpWaterHeaterSpec {
+    let base = water_heater_spec(properties);
+    let number = |key: &str| properties.get(key).and_then(Value::as_f64);
+    let minutes = |key: &str| properties.get(key).and_then(Value::as_u64).map(|m| m * 60);
+    let mut spec = HeatPumpWaterHeaterSpec::new(
+        base.tank,
+        base.setpoint_c,
+        number("HPWH COP (-)").expect("a COP"),
+    );
+    spec.deadband_k = base.deadband_k;
+    spec.capacity_w = base.capacity_w;
+    spec.efficiency = base.efficiency;
+    spec.max_tank_temperature_c = base.max_tank_temperature_c;
+    spec.max_setpoint_ramp_rate_c_per_min = base.max_setpoint_ramp_rate_c_per_min;
+    spec.max_power_kw = base.max_power_kw;
+    spec.use_ideal_capacity = base.use_ideal_capacity;
+    spec.min_on_s = base.min_on_s;
+    spec.min_off_s = base.min_off_s;
+    spec.heat_pump_capacity_w = number("HPWH Capacity (W)");
+    if let Some(power) = number("HPWH Power (W)") {
+        spec.heat_pump_power_w = power;
+    }
+    if let Some(shr) = number("HPWH SHR (-)") {
+        spec.sensible_heat_ratio = shr;
+    }
+    if let Some(factor) = number("HPWH Interaction Factor (-)") {
+        spec.interaction_factor = factor;
+    }
+    if let Some(factor) = number("HPWH Wall Interaction Factor (-)") {
+        spec.wall_interaction_factor = factor;
+    }
+    if let Some(seconds) = minutes("HPWH Minimum On Time (min)") {
+        spec.heat_pump_min_on_s = seconds;
+    }
+    if let Some(seconds) = minutes("HPWH Minimum Off Time (min)") {
+        spec.heat_pump_min_off_s = seconds;
+    }
+    spec.hp_only_mode = properties
+        .get("hp_only_mode")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    spec
+}
+
+/// One of OCHRE's HVAC classes by its equipment name.
+pub fn hvac_kind(name: &str) -> HvacKind {
+    match name {
+        "Generic Heater" => HvacKind::GenericHeater,
+        "Generic Cooler" => HvacKind::GenericCooler,
+        "Electric Furnace" => HvacKind::ElectricFurnace,
+        "Electric Boiler" => HvacKind::ElectricBoiler,
+        "Electric Baseboard" => HvacKind::ElectricBaseboard,
+        "Gas Furnace" => HvacKind::GasFurnace,
+        "Gas Boiler" => HvacKind::GasBoiler,
+        "Air Conditioner" => HvacKind::AirConditioner,
+        "Room AC" => HvacKind::RoomAc,
+        "ASHP Cooler" => HvacKind::AshpCooler,
+        "MSHP Cooler" => HvacKind::MshpCooler,
+        "Heat Pump Heater" => HvacKind::HeatPumpHeater,
+        "ASHP Heater" => HvacKind::AshpHeater,
+        "MSHP Heater" => HvacKind::MshpHeater,
+        other => panic!("unknown equipment {other}"),
+    }
+}
+
+/// Heating or cooling equipment as `hvac_description` in
+/// `make_reference.py` records it.
+pub fn hvac_spec(hvac: &Value) -> HvacSpec {
+    let number = |key: &str| hvac[key].as_f64().unwrap_or_else(|| panic!("no {key}"));
+    let name = hvac["kind"].as_str().expect("a name");
+    let backup = hvac["backup"].as_object().map(|backup| {
+        let value = |key: &str| backup.get(key).and_then(Value::as_f64);
+        BackupSpec {
+            capacity_w: value("Backup Capacity (W)").expect("a capacity"),
+            eir: value("Backup EIR (-)").unwrap_or(1.0),
+            heat_pump_lockout_temperature_c: Some(
+                value("Heat Pump Lockout Temperature (C)").unwrap_or(-17.78),
+            ),
+            lockout_temperature_c: value("Backup Lockout Temperature (C)").unwrap_or(4.44),
+            setpoint_offset_c: value("Backup Setpoint Offset (C)"),
+            lockout_time_min: value("Backup Lockout Time (minutes)").unwrap_or(0.0),
+            soft_lockout_time_min: value("Backup Soft Lockout Time (minutes)"),
+            minimum_on_time_min: value("Minimum Backup On Time (minutes)").unwrap_or(0.0),
+        }
+    });
+    HvacSpec {
+        device: hvac_kind(name),
+        capacity_w: numbers(&hvac["capacity_w"]),
+        eir: numbers(&hvac["eir"]),
+        shr: (!hvac["shr"].is_null()).then(|| numbers(&hvac["shr"])),
+        rated_auxiliary_power_w: number("rated_auxiliary_power_w"),
+        minimum_capacity_w: number("minimum_capacity_w"),
+        conditioned_space_fraction: number("conditioned_space_fraction"),
+        duct_dse: number("duct_dse"),
+        duct_zone: hvac["duct_zone"].as_str().map(|zone| match zone {
+            "Indoor" => ZoneName::Indoor,
+            "Foundation" => ZoneName::Foundation,
+            "Garage" => ZoneName::Garage,
+            "Attic" => ZoneName::Attic,
+            other => panic!("unknown zone {other}"),
+        }),
+        basement_airflow_ratio: number("basement_airflow_ratio"),
+        deadband_k: number("deadband_k"),
+        deadband_offset: number("deadband_offset"),
+        use_ideal_capacity: Some(hvac["use_ideal_capacity"].as_bool().expect("a flag")),
+        minimum_on_time_min: number("minimum_on_time_min"),
+        minimum_off_time_min: number("minimum_off_time_min"),
+        two_speed_control: match hvac["two_speed_control"].as_str() {
+            None | Some("Time") => TwoSpeedControl::Time,
+            Some("Time2") => TwoSpeedControl::Time2,
+            Some("Setpoint") => TwoSpeedControl::Setpoint,
+            Some(other) => panic!("unknown control type {other}"),
+        },
+        minimum_low_time_min: number("minimum_low_time_min"),
+        minimum_high_time_min: number("minimum_high_time_min"),
+        startup_capacity_degradation: number("startup_capacity_degradation"),
+        disable_biquadratics: hvac["disable_biquadratics"].as_bool().expect("a flag"),
+        disable_part_load_factor: hvac["disable_part_load_factor"].as_bool().expect("a flag"),
+        backup,
+        // The row of OCHRE's ZIP table for the device, as OCHRE's dwelling takes it.
+        zip: tellegen_dwelling::ZipChoice::Table,
     }
 }

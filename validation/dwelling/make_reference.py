@@ -59,7 +59,8 @@ from ochre.utils import default_input_path, load_csv, load_hpxml, load_schedule
 import ochre.utils.envelope as envelope_utils
 import ochre.utils.equipment as equipment_utils
 from ochre.Equipment import EQUIPMENT_BY_NAME
-from ochre.Equipment.HVAC import DynamicHVAC
+from ochre.Equipment.HVAC import HVAC, DynamicHVAC
+from ochre.Equipment.WaterHeater import WaterHeater
 from ochre.utils.units import convert
 
 START = dt.datetime(2018, 1, 1)
@@ -2521,6 +2522,42 @@ def hvac_shr(equipment_name, cls, args):
     return [1.0 if np.isnan(row[f"SHR {i + 1}"]) else float(row[f"SHR {i + 1}"]) for i in range(n_speeds)]
 
 
+def hvac_description(eq, equipment_name, args, shr):
+    """One OCHRE heating or cooling device as the crate describes it."""
+    end_use = eq.end_use
+    dynamic = isinstance(eq, DynamicHVAC)
+    backup = None
+    if hasattr(eq, "er_capacity_rated"):
+        backup = {key: args[key] for key in HVAC_BACKUP_KEYS if key in args}
+    return {
+        "kind": equipment_name,
+        "capacity_w": [float(c) for c in eq.capacity_list[1:]],
+        "eir": [float(e) for e in eq.eir_list[1:]],
+        "shr": shr,
+        "rated_auxiliary_power_w": float(args["Rated Auxiliary Power (W)"]),
+        "minimum_capacity_w": float(eq.capacity_min),
+        "conditioned_space_fraction": float(eq.space_fraction),
+        # What OCHRE computed by ASHRAE 152 where the building gives duct leakage.
+        "duct_dse": float(args.get("Ducts", {}).get("DSE (-)") or eq.duct_dse),
+        "duct_zone": args.get("Ducts", {}).get("Zone"),
+        "basement_airflow_ratio": float(eq.basement_heat_frac),
+        "zone_fractions": {zone.name: float(f) for zone, f in eq.zone_fractions.items()},
+        "deadband_k": float(eq.temp_deadband),
+        "deadband_offset": float(eq.deadband_offset),
+        "use_ideal_capacity": bool(eq.use_ideal_capacity),
+        "minimum_on_time_min": float(args.get(f"{end_use} Minimum On Time", 0)),
+        "minimum_off_time_min": float(args.get(f"{end_use} Minimum Off Time", 0)),
+        "two_speed_control": eq.control_type if dynamic else None,
+        "minimum_low_time_min": float(args.get("Minimum Low Time (minutes)", 5)),
+        "minimum_high_time_min": float(args.get("Minimum High Time (minutes)", 5)),
+        "startup_capacity_degradation": float(eq.c_d) if dynamic else 0.0,
+        "disable_biquadratics": bool(dynamic and eq.biquad_params is None),
+        "disable_part_load_factor": bool(args.get("Disable HVAC Part Load Factor", False)),
+        "backup": backup,
+        "zip": {key: args[key] for key in ZIP_COLUMNS} if "Zp" in args else None,
+    }
+
+
 def hvac_run(
     name, building, equipment_name, start, minutes, steps, indoor, description,
     setpoint=None, control=None, **overrides,
@@ -2556,37 +2593,7 @@ def hvac_run(
         shr = hvac_shr(equipment_name, cls, args)
         eq = cls(name=equipment_name, envelope_model=env, **{**sim_args, **args})
     assert eq.main_simulator and eq.sub_simulators == [env]
-    dynamic = isinstance(eq, DynamicHVAC)
-    backup = None
-    if hasattr(eq, "er_capacity_rated"):
-        backup = {key: args[key] for key in HVAC_BACKUP_KEYS if key in args}
-    hvac = {
-        "kind": equipment_name,
-        "capacity_w": [float(c) for c in eq.capacity_list[1:]],
-        "eir": [float(e) for e in eq.eir_list[1:]],
-        "shr": shr,
-        "rated_auxiliary_power_w": float(args["Rated Auxiliary Power (W)"]),
-        "minimum_capacity_w": float(eq.capacity_min),
-        "conditioned_space_fraction": float(eq.space_fraction),
-        # What OCHRE computed by ASHRAE 152 where the building gives duct leakage.
-        "duct_dse": float(args.get("Ducts", {}).get("DSE (-)") or eq.duct_dse),
-        "duct_zone": args.get("Ducts", {}).get("Zone"),
-        "basement_airflow_ratio": float(eq.basement_heat_frac),
-        "zone_fractions": {zone.name: float(f) for zone, f in eq.zone_fractions.items()},
-        "deadband_k": float(eq.temp_deadband),
-        "deadband_offset": float(eq.deadband_offset),
-        "use_ideal_capacity": bool(eq.use_ideal_capacity),
-        "minimum_on_time_min": float(args.get(f"{end_use} Minimum On Time", 0)),
-        "minimum_off_time_min": float(args.get(f"{end_use} Minimum Off Time", 0)),
-        "two_speed_control": eq.control_type if dynamic else None,
-        "minimum_low_time_min": float(args.get("Minimum Low Time (minutes)", 5)),
-        "minimum_high_time_min": float(args.get("Minimum High Time (minutes)", 5)),
-        "startup_capacity_degradation": float(eq.c_d) if dynamic else 0.0,
-        "disable_biquadratics": bool(dynamic and eq.biquad_params is None),
-        "disable_part_load_factor": bool(args.get("Disable HVAC Part Load Factor", False)),
-        "backup": backup,
-        "zip": {key: args[key] for key in ZIP_COLUMNS} if "Zp" in args else None,
-    }
+    hvac = hvac_description(eq, equipment_name, args, shr)
     zones = list(env.zones.values())
     keys = [
         "electric_kw", "reactive_kvar", "gas_therms_per_hour", "capacity", "capacity_ideal", "capacity_max",
@@ -2759,6 +2766,164 @@ def case_hvac():
     }
 
 
+def dwelling_run(name, building, start, minutes, steps, indoor, description, voltage=None, control=None):
+    """Step a complete OCHRE `Dwelling` built from the files of a sample building.
+
+    Nothing is drawn at random: the indoor temperature at the start is given
+    and the initialization run is switched off.
+    """
+    _, setup, properties, location, sim_args = envelope_setup(building, start, minutes, steps, indoor)
+    _, hpxml, schedule_file = building
+    folder = os.path.join(default_input_path, "Input Files")
+    with contextlib.redirect_stdout(io.StringIO()):
+        dwelling = Dwelling(
+            name="house",
+            start_time=start,
+            time_res=dt.timedelta(minutes=minutes),
+            duration=dt.timedelta(minutes=minutes * steps),
+            hpxml_file=os.path.join(folder, hpxml),
+            hpxml_schedule_file=os.path.join(folder, schedule_file),
+            weather_file=os.path.join(default_input_path, "Weather", SAMPLE_WEATHER),
+            initialization_time=None,
+            initial_temp_setpoint=indoor,
+            save_results=False,
+            verbosity=7,
+        )
+        # The properties the dwelling derived for its devices.
+        properties = copy.deepcopy(properties)
+        properties["location"] = location
+        equipment_args = equipment_utils.update_equipment_properties(properties, **sim_args)
+    env = dwelling.envelope
+    equipment = []
+    columns_needed = list(env.schedule.columns)
+    for eq_name, eq in dwelling.equipment.items():
+        args = equipment_args[eq_name]
+        entry = {
+            "name": eq_name,
+            "class": type(eq).__name__,
+            "end_use": eq.end_use,
+            "zone": eq.zone.name if eq.zone else None,
+            "sensible_gain_fraction": float(eq.sensible_gain_fraction),
+            "latent_gain_fraction": float(eq.latent_gain_fraction),
+        }
+        if isinstance(eq, HVAC):
+            entry["hvac"] = hvac_description(eq, eq_name, args, hvac_shr(eq_name, type(eq), args))
+            columns_needed += list(eq.schedule.columns)
+        elif isinstance(eq, WaterHeater):
+            entry["properties"] = {
+                key: value for key, value in args.items()
+                if isinstance(value, (int, float, bool)) and key not in ZIP_COLUMNS
+            }
+            entry["properties"]["use_ideal_capacity"] = bool(eq.use_ideal_capacity)
+            columns_needed += WATER_COLUMNS[:4] + ["Water Heating Setpoint (C)"]
+        else:
+            columns_needed += [f"{eq_name} (kW)", f"{eq_name} (therms/hour)"]
+        equipment.append(entry)
+    # The dwelling hands its schedule on to its devices and keeps none; the
+    # one read here from the same files is the one it loaded.
+    full_schedule = sim_args["schedule"]
+    setup["schedule"] = {
+        column: [float(x) for x in full_schedule[column].iloc[:steps]]
+        for column in dict.fromkeys(columns_needed)
+        if column in full_schedule
+    }
+    setup["zone_names"] = [zone.name for zone in env.zones.values()]
+    setup["state_names"] = list(env.state_names)
+    setup["input_names"] = list(env.input_names)
+
+    zones = list(env.zones.values())
+    names = list(dwelling.equipment)
+    heater = next(eq for eq in dwelling.equipment.values() if isinstance(eq, WaterHeater))
+    rows = {
+        key: []
+        for key in [
+            "total_p", "total_q", "total_gas", "electric_kw", "reactive_kvar", "gas_therms_per_hour",
+            "mode", "zone_temperature", "net_sensible_gain", "humidity_ratio", "tank_temperature",
+        ]
+    }
+    with contextlib.redirect_stdout(io.StringIO()):
+        for i in range(steps):
+            inputs = None if voltage is None or voltage[i] is None else {"Voltage (-)": voltage[i]}
+            signal = None if control is None or control[i] is None else copy.deepcopy(control[i])
+            results = dwelling.update(control_signal=signal, schedule_inputs=inputs)
+            rows["total_p"].append(float(results["Total Electric Power (kW)"]))
+            rows["total_q"].append(float(results["Total Reactive Power (kVAR)"]))
+            rows["total_gas"].append(float(results["Total Gas Power (therms/hour)"]))
+            rows["electric_kw"].append([float(dwelling.equipment[n].electric_kw) for n in names])
+            rows["reactive_kvar"].append([float(dwelling.equipment[n].reactive_kvar) for n in names])
+            rows["gas_therms_per_hour"].append([float(dwelling.equipment[n].gas_therms_per_hour) for n in names])
+            rows["mode"].append([dwelling.equipment[n].mode for n in names])
+            rows["zone_temperature"].append([float(z.temperature) for z in zones])
+            rows["net_sensible_gain"].append([float(env.inputs[z.h_idx]) for z in zones])
+            rows["humidity_ratio"].append(float(env.indoor_zone.humidity.w))
+            rows["tank_temperature"].append([float(x) for x in heater.model.states])
+    return {
+        "name": name,
+        "description": description,
+        **setup,
+        "equipment": equipment,
+        "update_order": [sub.name for sub in dwelling.sub_simulators],
+        "voltage": voltage,
+        "control": control,
+        "rows": rows,
+    }
+
+
+def case_dwelling():
+    resstock, beopt = SAMPLE_BUILDINGS
+    day = lambda month, day, hour=0: dt.datetime(2018, month, day, hour)
+    rng = np.random.default_rng(88)
+
+    def signals(steps, share):
+        """Control signals by end use at about `share` of the steps."""
+        choices = [
+            lambda: {"HVAC Heating": {"Setpoint": float(rng.uniform(17, 22))}},
+            lambda: {"HVAC Cooling": {"Setpoint": float(rng.uniform(22, 27))}},
+            lambda: {"Water Heating": {"Setpoint": float(rng.uniform(45, 58))}},
+            lambda: {"HVAC Heating": {"Max ER Capacity Fraction": float(rng.choice([0, 1]))}},
+            lambda: {"Other": {"Load Fraction": 0}, "Lighting": {"Load Fraction": 0.5}},
+        ]
+        return [choices[rng.integers(len(choices))]() if rng.random() < share else None for _ in range(steps)]
+
+    outage = [0.0 if 30 <= i < 38 else None for i in range(96)]
+    return {
+        "meta": meta(
+            "dwelling",
+            "public",
+            "Complete OCHRE Dwellings built from the HPXML and schedule files of its two sample buildings, "
+            "in Denver weather: envelope, heat pump, water heater, appliances and lighting. Each step is "
+            "one Dwelling.update(). The initialization run is off and the indoor temperature at the start "
+            "is given, so nothing is drawn at random.",
+        ),
+        "runs": [
+            dwelling_run(
+                "resstock_winter_15min", resstock, day(1, 1), 15, 96, 20.0,
+                "A winter day at 15 minutes: heat pump with ideal capacity, heat pump water heater.",
+            ),
+            dwelling_run(
+                "beopt_summer_1min", beopt, day(7, 10, 5), 1, 240, 26.5,
+                "A summer morning at one minute: washer, dryer and hot water draws, cooling behind a "
+                "thermostat, a resistance water heater, a ventilation fan.",
+            ),
+            dwelling_run(
+                "beopt_winter_15min_outage_and_control", beopt, day(1, 1), 15, 96, 20.0,
+                "A winter day with a grid outage of two hours and control signals by end use.",
+                voltage=outage, control=signals(96, 0.4),
+            ),
+            dwelling_run(
+                "resstock_winter_1min", resstock, day(1, 1, 19), 1, 240, 20.5,
+                "A winter evening at one minute: cooking, hot water draws, heat pump and backup element "
+                "behind thermostats.",
+            ),
+            dwelling_run(
+                "resstock_summer_15min", resstock, day(7, 10), 15, 96, 24.0,
+                "A summer day at 15 minutes: cooling with ideal capacity, the heat pump water heater "
+                "cooling and drying the house.",
+            ),
+        ],
+    }
+
+
 def case_zip_table():
     return {
         "meta": meta(
@@ -2772,6 +2937,7 @@ def case_zip_table():
 
 CASES = [
     case_coil,
+    case_dwelling,
     case_hvac,
     case_envelope,
     case_envelope_boundaries,

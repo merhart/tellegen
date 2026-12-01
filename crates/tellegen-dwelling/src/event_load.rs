@@ -73,6 +73,10 @@ pub struct EventLoad {
     step: i64,
     next_step: usize,
     steps: usize,
+    sensible_gain_fraction: f64,
+    latent_gain_fraction: f64,
+    sensible_gain_w: f64,
+    latent_gain_w: f64,
     warnings: Vec<String>,
 }
 
@@ -139,6 +143,10 @@ impl EventLoad {
             step: 0,
             next_step: 0,
             steps: time.steps,
+            sensible_gain_fraction: spec.sensible_gain_fraction,
+            latent_gain_fraction: spec.latent_gain_fraction,
+            sensible_gain_w: 0.0,
+            latent_gain_w: 0.0,
             warnings: Vec::new(),
         })
     }
@@ -200,11 +208,22 @@ impl EventLoad {
         } else {
             0.0
         };
+        // `Equipment.calculate_power_and_heat`: a share of the power is heat
+        // for the zone. A gas appliance reports no gas, so none counts.
+        let total_power_w = self.core.electric_kw * 1000.0;
+        self.sensible_gain_w = total_power_w * self.sensible_gain_fraction;
+        self.latent_gain_w = total_power_w * self.latent_gain_fraction;
         self.core.run_zip(voltage);
         Ok(())
     }
 
     /// The appliance as the last `update_model` left it.
+    /// Sensible and latent heat in W the appliance gives its zone, as the
+    /// last `update_model` left them.
+    pub fn gains_w(&self) -> (f64, f64) {
+        (self.sensible_gain_w, self.latent_gain_w)
+    }
+
     pub fn result(&self) -> EquipmentResult {
         self.core.result()
     }
