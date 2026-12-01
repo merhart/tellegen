@@ -47,7 +47,9 @@ from ochre.Equipment import (
     ScheduledEV,
     ScheduledLoad,
 )
+import psychrolib
 from ochre.Models import OneNodeWaterModel, RCModel, StratifiedWaterModel, TwoNodeWaterModel
+from ochre.Models.Humidity import HumidityModel
 from ochre.utils import load_csv
 
 START = dt.datetime(2018, 1, 1)
@@ -2012,6 +2014,74 @@ def case_heat_pump_water_heaters():
     }
 
 
+def case_humidity():
+    rng = np.random.default_rng(130)
+    # The psychrometric functions OCHRE calls, over the conditions a dwelling meets.
+    points = []
+    for t in [-20.0, -5.0, 0.0, 0.01, 0.02, 5.0, 12.5, 20.0, 26.0, 35.0, 45.0]:
+        for rh in [0.0, 0.05, 0.3, 0.6, 0.9, 1.0]:
+            for pressure in [101325.0, 83000.0]:
+                w = psychrolib.GetHumRatioFromRelHum(t, rh, pressure)
+                points.append(
+                    {
+                        "t": t,
+                        "rh": rh,
+                        "pressure": pressure,
+                        "sat_vap_pres": float(psychrolib.GetSatVapPres(t)),
+                        "hum_ratio": float(w),
+                        "rel_hum": float(psychrolib.GetRelHumFromHumRatio(t, w, pressure)),
+                        "density": float(psychrolib.GetMoistAirDensity(t, w, pressure)),
+                        "wet_bulb": float(psychrolib.GetTWetBulbFromHumRatio(t, w, pressure)),
+                    }
+                )
+
+    def model_run(name, step_s, steps, volume, w0, pressure_kpa, t_zone, gain_scale):
+        model = HumidityModel(
+            dt.timedelta(seconds=step_s),
+            {"Ambient Pressure (kPa)": pressure_kpa, "Ambient Humidity Ratio (-)": w0},
+            volume,
+            t_zone=t_zone,
+        )
+        initial = [float(model.w), float(model.rh), float(model.density), float(model.wet_bulb)]
+        gains = np.round(gain_scale * np.sin(np.arange(steps) / 9.0) + rng.uniform(-300, 300, steps), 2)
+        temps = np.round(t_zone + 3.0 * np.sin(np.arange(steps) / 17.0) + rng.uniform(-0.5, 0.5, steps), 3)
+        rows = []
+        for gain, temp in zip(gains, temps):
+            model.latent_gains = float(gain)
+            model.update_humidity(float(temp))
+            rows.append(
+                {"w": float(model.w), "rh": float(model.rh), "density": float(model.density), "wet_bulb": float(model.wet_bulb)}
+            )
+        return {
+            "name": name,
+            "step_s": step_s,
+            "volume": volume,
+            "humidity_ratio": w0,
+            "pressure_kpa": pressure_kpa,
+            "t_zone": t_zone,
+            "max_latent_flow": float(model.max_latent_flow),
+            "initial": initial,
+            "latent_gains": gains.tolist(),
+            "t_indoor": temps.tolist(),
+            "outputs": columns(rows),
+        }
+
+    return {
+        "meta": meta(
+            "humidity",
+            "public",
+            "The psychrometric functions OCHRE calls, and its zone humidity model under latent gains.",
+        ),
+        "points": points,
+        "models": [
+            model_run("living_space", 60, 300, 400.0, 0.008, 101.325, 21.0, 800.0),
+            # Gains strong enough to saturate the air and to dry it out completely.
+            model_run("saturating_and_drying", 600, 300, 150.0, 0.006, 95.0, 18.0, 12000.0),
+            model_run("cold_garage", 900, 200, 80.0, 0.002, 101.325, 2.0, 1500.0),
+        ],
+    }
+
+
 def case_zip_table():
     return {
         "meta": meta(
@@ -2024,6 +2094,7 @@ def case_zip_table():
 
 
 CASES = [
+    case_humidity,
     case_rc_models,
     case_water_tanks,
     case_water_heaters,

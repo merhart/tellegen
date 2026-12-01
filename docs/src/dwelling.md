@@ -26,6 +26,7 @@ Translated so far:
 | `Dwelling.update`: totals, end-use sums, control signals, dead grid | `Dwelling::step` |
 | `StateSpaceModel`, `RCModel`, `OneNodeRCModel` | `model::StateSpaceModel`, `model::RcModel` |
 | `StratifiedWaterModel`, `OneNodeWaterModel`, `TwoNodeWaterModel` | `model::StratifiedWaterModel` |
+| `HumidityModel`, and the PsychroLib functions it calls | `model::HumidityModel`, `model::psychro` |
 | `WaterHeater`, `ElectricResistanceWaterHeater`, `HeatPumpWaterHeater` | `WaterHeater` |
 | `Generator`, `Battery` | `Battery` |
 | `EventBasedLoad`, `ElectricVehicle` with a given `event_schedule` | `ElectricVehicle` |
@@ -392,6 +393,12 @@ Six event-based appliance runs read their events from the schedule: a run
 under way at the start, one cut off by the end, delays before and during a
 run and into the next one, a gas schedule beside the electric one, minimum
 times and a dead grid. Power agrees within 1e-13 (2e-16 seen).
+
+The psychrometric functions are compared with PsychroLib at 132 states of
+air, from 20 degrees of frost to 45 degrees C, dry to saturated, at two
+pressures (2e-16 seen), and the zone humidity model along three runs that
+include saturated and completely dried air (7e-15 seen). No device uses the
+humidity model yet; it belongs to the envelope.
 
 The storage view of the water heater, the vehicle and the battery is compared
 with OCHRE's equivalent battery model at every step of all those runs and in

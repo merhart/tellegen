@@ -45,6 +45,8 @@ Translated so far:
   the three inverter priorities. In a dwelling a battery sees its power.
 - event-based appliances (washer, dryer, dishwasher, range): runs read from
   the power schedule, each at its mean power, with a delay signal.
+- the humidity of a zone's air and the psychrometric functions behind it,
+  for the envelope to come.
 - the equivalent battery model: every device that stores energy also
   reports itself as a battery (energy, range, maximum power, efficiency,
   baseline power), so a controller can treat them alike.

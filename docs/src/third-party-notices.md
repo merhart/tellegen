@@ -150,6 +150,10 @@ The cycle counting of the battery's degradation step translates
 `extract_cycles` of [rainflow](https://github.com/iamlikeme/rainflow) 3.3.0,
 MIT licensed, Copyright (c) 2018 Piotr Janiszewski
 (`crates/tellegen-dwelling/licenses/rainflow-LICENSE`).
+The psychrometric functions translate those of
+[PsychroLib](https://github.com/psychrometrics/psychrolib) 2.5.0, MIT
+licensed, Copyright (c) 2018-2020 The PsychroLib Contributors
+(`crates/tellegen-dwelling/licenses/PsychroLib-LICENSE`).
 The ZIP table cites its sources per row in OCHRE's `ZIP Parameters.csv`. The
 files under `crates/tellegen-dwelling/tests/data/ochre` hold output of OCHRE
 runs; they are test data and are not compiled into any tellegen artifact.
