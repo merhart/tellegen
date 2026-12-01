@@ -122,10 +122,19 @@ pub fn zip_choice(value: &Value) -> ZipChoice {
 /// One of OCHRE's control dictionaries; `null` and `{}` are both no signal.
 pub fn control(value: &Value) -> Option<Control> {
     let map = value.as_object()?;
-    let field = |key: &str| map.get(key).map(|v| v.as_f64().expect("a control value"));
+    // A key with `null` is one OCHRE reads as absent.
+    let field = |key: &str| map.get(key).and_then(Value::as_f64);
     for key in map.keys() {
         assert!(
-            ["Load Fraction", "P Setpoint", "Gas Setpoint"].contains(&key.as_str()),
+            [
+                "Load Fraction",
+                "P Setpoint",
+                "Gas Setpoint",
+                "Setpoint",
+                "Deadband",
+                "Max Power"
+            ]
+            .contains(&key.as_str()),
             "unknown control key {key}"
         );
     }
@@ -133,5 +142,8 @@ pub fn control(value: &Value) -> Option<Control> {
         load_fraction: field("Load Fraction"),
         p_setpoint_kw: field("P Setpoint"),
         gas_setpoint_therms_per_hour: field("Gas Setpoint"),
+        setpoint_c: field("Setpoint"),
+        deadband_k: field("Deadband"),
+        max_power_kw: field("Max Power"),
     })
 }

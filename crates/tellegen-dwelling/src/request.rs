@@ -105,18 +105,139 @@ impl ScheduledLoadSpec {
     }
 }
 
+fn default_water_heater_name() -> String {
+    "Electric Resistance Water Heater".to_owned()
+}
+
+fn default_tank_nodes() -> usize {
+    2
+}
+
+fn default_efficiency() -> f64 {
+    1.0
+}
+
+fn default_capacity_w() -> f64 {
+    crate::water_heater::DEFAULT_CAPACITY_W
+}
+
+fn default_max_tank_temperature_c() -> f64 {
+    crate::water_heater::DEFAULT_MAX_TANK_TEMPERATURE_C
+}
+
+/// A hot water tank, in OCHRE's property names.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WaterTankSpec {
+    /// "Tank Volume (L)".
+    pub volume_l: f64,
+    /// "Tank Height (m)".
+    pub height_m: f64,
+    /// "UA (W/K)": the tank's heat loss, spread over its surface.
+    #[serde(default)]
+    pub ua_w_per_k: Option<f64>,
+    /// "Heat Transfer Coefficient (W/m^2/K)"; it takes precedence over the UA.
+    #[serde(default)]
+    pub heat_transfer_coefficient_w_per_m2_k: Option<f64>,
+    /// OCHRE's `water_nodes`: 1, 2 (a third of the volume above two thirds,
+    /// the default) or more equal nodes; 12 is OCHRE's stratified tank.
+    #[serde(default = "default_tank_nodes")]
+    pub nodes: usize,
+    /// "Initial Temperature (C)"; a tenth of the deadband below the setpoint
+    /// when absent.
+    #[serde(default)]
+    pub initial_temperature_c: Option<f64>,
+    /// "Mixed Delivery Temperature (C)" of fixtures; 105 degrees F when absent.
+    #[serde(default)]
+    pub mixed_delivery_temperature_c: Option<f64>,
+}
+
+/// An electric resistance water heater. It reads the schedule columns
+/// `Water Heating (L/min)`, `Clothes Washer (L/min)`, `Dishwasher (L/min)`,
+/// `Mains Temperature (C)` and `Zone Temperature (C)`, and, when present,
+/// `Water Heating Setpoint (C)`, `Water Heating Deadband (C)` and
+/// `Water Heating Max Power (kW)`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ElectricResistanceWaterHeaterSpec {
+    /// The equipment name, which selects the ZIP table row.
+    #[serde(default = "default_water_heater_name")]
+    pub name: String,
+    pub tank: WaterTankSpec,
+    /// "Setpoint Temperature (C)".
+    pub setpoint_c: f64,
+    /// "Deadband Temperature (C)": the thermostat calls below the setpoint
+    /// less this. 5.56 K when absent.
+    #[serde(default)]
+    pub deadband_k: Option<f64>,
+    /// "Capacity (W)" of each element.
+    #[serde(default = "default_capacity_w")]
+    pub capacity_w: f64,
+    /// "Efficiency (-)".
+    #[serde(default = "default_efficiency")]
+    pub efficiency: f64,
+    /// "Max Tank Temperature (C)": the highest setpoint a control signal can
+    /// ask for; 140 degrees F when absent.
+    #[serde(default = "default_max_tank_temperature_c")]
+    pub max_tank_temperature_c: f64,
+    /// "Max Setpoint Ramp Rate (C/min)".
+    #[serde(default)]
+    pub max_setpoint_ramp_rate_c_per_min: Option<f64>,
+    /// "Max Power (kW)".
+    #[serde(default)]
+    pub max_power_kw: Option<f64>,
+    /// Deliver the exact heat the tank needs each step instead of switching
+    /// the elements with a thermostat. OCHRE's default: at time steps of five
+    /// minutes and more.
+    #[serde(default)]
+    pub use_ideal_capacity: Option<bool>,
+    #[serde(default)]
+    pub zip: ZipChoice,
+    /// OCHRE's "Water Heating Minimum On Time", in seconds.
+    #[serde(default)]
+    pub min_on_s: u64,
+    /// OCHRE's "Water Heating Minimum Off Time", in seconds.
+    #[serde(default)]
+    pub min_off_s: u64,
+}
+
+impl ElectricResistanceWaterHeaterSpec {
+    /// A heater with OCHRE's defaults around `tank` and a setpoint.
+    pub fn new(tank: WaterTankSpec, setpoint_c: f64) -> Self {
+        Self {
+            name: default_water_heater_name(),
+            tank,
+            setpoint_c,
+            deadband_k: None,
+            capacity_w: default_capacity_w(),
+            efficiency: default_efficiency(),
+            max_tank_temperature_c: default_max_tank_temperature_c(),
+            max_setpoint_ramp_rate_c_per_min: None,
+            max_power_kw: None,
+            use_ideal_capacity: None,
+            zip: ZipChoice::Table,
+            min_on_s: 0,
+            min_off_s: 0,
+        }
+    }
+}
+
 /// One device of a dwelling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EquipmentSpec {
     Scheduled(ScheduledLoadSpec),
+    ElectricResistanceWaterHeater(ElectricResistanceWaterHeaterSpec),
 }
 
 impl EquipmentSpec {
     pub fn name(&self) -> &str {
         match self {
             EquipmentSpec::Scheduled(spec) => &spec.name,
+            EquipmentSpec::ElectricResistanceWaterHeater(spec) => &spec.name,
         }
     }
 }

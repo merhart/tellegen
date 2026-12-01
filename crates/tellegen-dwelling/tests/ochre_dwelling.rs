@@ -162,7 +162,9 @@ fn dwelling_totals_end_uses_and_devices_match_ochre() {
                 device.mode, device_mode[i][step],
                 "{what} mode at step {step}"
             );
-            let Device::Scheduled(load) = &dwelling.equipment()[i];
+            let Device::Scheduled(load) = &dwelling.equipment()[i] else {
+                panic!("{what} is a scheduled load");
+            };
             #[allow(clippy::cast_precision_loss)]
             let seconds = load.time_in_mode_s() as f64;
             assert_eq!(
@@ -231,4 +233,165 @@ fn voltage_to_equipment_leaves_ochre() {
         .map(|(a, b)| (a - b).abs())
         .fold(0.0, f64::max);
     assert!(largest > 0.05, "power moved by {largest} kW at most");
+}
+
+/// A dwelling with a water heater between two scheduled loads. The reference
+/// gives the indoor temperature at every step, as OCHRE's envelope would.
+#[test]
+fn a_dwelling_with_a_water_heater_matches_ochre() {
+    use tellegen_dwelling::{ElectricResistanceWaterHeaterSpec, WaterTankSpec};
+
+    let reference = parse(include_str!(
+        "data/ochre/dwelling_harness_water_heater.json"
+    ));
+    assert_eq!(reference["meta"]["drive"], "dwelling_harness");
+    let steps =
+        usize::try_from(reference["time"]["steps"].as_u64().expect("steps")).expect("usize");
+    let properties = &reference["water_heater_properties"];
+    let property = |key: &str| properties[key].as_f64().expect("a property");
+    let heater = ElectricResistanceWaterHeaterSpec::new(
+        WaterTankSpec {
+            volume_l: property("Tank Volume (L)"),
+            height_m: property("Tank Height (m)"),
+            ua_w_per_k: Some(property("UA (W/K)")),
+            heat_transfer_coefficient_w_per_m2_k: None,
+            nodes: 2,
+            initial_temperature_c: None,
+            mixed_delivery_temperature_c: None,
+        },
+        property("Setpoint Temperature (C)"),
+    );
+    let equipment: Vec<EquipmentSpec> = strings(&reference["equipment_order"])
+        .into_iter()
+        .map(|name| match name {
+            "MELs" => EquipmentSpec::Scheduled(ScheduledLoadSpec::new(name, EndUse::Other)),
+            "Indoor Lighting" => {
+                EquipmentSpec::Scheduled(ScheduledLoadSpec::new(name, EndUse::Lighting))
+            }
+            "Electric Resistance Water Heater" => {
+                EquipmentSpec::ElectricResistanceWaterHeater(heater.clone())
+            }
+            other => panic!("unknown equipment {other}"),
+        })
+        .collect();
+    let spec = DwellingSpec {
+        name: "harness".to_owned(),
+        time: TimeGrid { step_s: 60, steps },
+        equipment,
+        options: ModelOptions::default(),
+    };
+    let mut schedule = ScheduleTable::new();
+    for (name, values) in reference["schedule"].as_object().expect("schedule") {
+        schedule.insert(name.clone(), numbers(values));
+    }
+    let mut dwelling = Dwelling::new(&spec, &schedule).expect("the dwelling builds");
+
+    let out = &reference["outputs"]["dwelling"];
+    let column = |name: &str| numbers(&out[name]);
+    let total_p = column("Total Electric Power (kW)");
+    let total_q = column("Total Reactive Power (kVAR)");
+    let water_heating_p = column("Water Heating Electric Power (kW)");
+    let other_p = column("Other Electric Power (kW)");
+    let lighting_p = column("Lighting Electric Power (kW)");
+    let grid_voltage = column("Grid Voltage (-)");
+    let average = column("Hot Water Average Temperature (C)");
+    let heater_out = &reference["outputs"]["water_heater"];
+    let heater_column = |name: &str| numbers(&heater_out[name]);
+    let heater_p = heater_column("electric_kw");
+    let heater_mode = strings(&heater_out["mode"]);
+    let heater_time = heater_column("time_in_mode_s");
+    let setpoint = heater_column("setpoint_temp");
+    let deadband = heater_column("deadband_temp");
+    let delivered = heater_column("delivered_heat");
+    let indoor = numbers(&reference["indoor_temperature"]);
+
+    let mut deviation = Deviation::within(1e-10);
+    let mut shed = 0;
+    for step in 0..steps {
+        // OCHRE writes the tank's average temperature before it advances the
+        // tank, so the value it reports is the one at the start of the step.
+        for device in dwelling.equipment() {
+            if let Device::ElectricResistanceWaterHeater(heater) = device {
+                let at_start = heater.tank().average_temperature_c();
+                deviation.check(at_start, average[step], "average tank temperature", step);
+            }
+        }
+        let mut step_inputs = inputs(&reference, step);
+        step_inputs.indoor_temperature_c = Some(indoor[step]);
+        let result = dwelling.step(&step_inputs).expect("a step");
+        assert!(result.warnings.is_empty());
+        assert_eq!(
+            result.voltage_pu, grid_voltage[step],
+            "voltage at step {step}"
+        );
+        deviation.check(
+            result.electric_kw,
+            total_p[step],
+            "total electric power",
+            step,
+        );
+        deviation.check(
+            result.reactive_kvar,
+            total_q[step],
+            "total reactive power",
+            step,
+        );
+        deviation.check(
+            result.end_use_electric_kw(EndUse::WaterHeating),
+            water_heating_p[step],
+            "water heating",
+            step,
+        );
+        deviation.check(
+            result.end_use_electric_kw(EndUse::Other),
+            other_p[step],
+            "other",
+            step,
+        );
+        deviation.check(
+            result.end_use_electric_kw(EndUse::Lighting),
+            lighting_p[step],
+            "lighting",
+            step,
+        );
+        for (device, row) in dwelling.equipment().iter().zip(&result.equipment) {
+            match device {
+                Device::ElectricResistanceWaterHeater(heater) => {
+                    deviation.check(row.electric_kw, heater_p[step], "heater power", step);
+                    assert_eq!(row.mode, heater_mode[step], "heater mode at step {step}");
+                    #[allow(clippy::cast_precision_loss)]
+                    let seconds = heater.time_in_mode_s() as f64;
+                    assert_eq!(
+                        seconds, heater_time[step],
+                        "heater time in mode at step {step}"
+                    );
+                    deviation.check(heater.setpoint_c(), setpoint[step], "setpoint", step);
+                    deviation.check(heater.deadband_k(), deadband[step], "deadband", step);
+                    deviation.check(
+                        heater.delivered_heat_w(),
+                        delivered[step],
+                        "delivered",
+                        step,
+                    );
+                    let tank = heater.tank();
+                    for (i, t) in numbers(&heater_out["tank_states"][step]).iter().enumerate() {
+                        deviation.check(tank.temperatures()[i], *t, "tank temperature", step);
+                    }
+                }
+                Device::Scheduled(load) => {
+                    let rows = &reference["outputs"]["loads"][load.name()];
+                    let expected = rows["electric_kw"][step].as_f64().expect("power");
+                    deviation.check(row.electric_kw, expected, load.name(), step);
+                    assert_eq!(row.mode, rows["mode"][step].as_str().expect("mode"));
+                }
+            }
+        }
+        if result.voltage_pu == 0.0 {
+            assert_eq!(result.electric_kw, 0.0);
+            shed += 1;
+        }
+    }
+    assert_eq!(shed, 17);
+    assert_eq!(reference["warnings"], 0);
+    deviation.report("dwelling_harness_water_heater");
 }

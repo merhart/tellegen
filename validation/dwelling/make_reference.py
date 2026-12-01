@@ -35,7 +35,7 @@ import pandas as pd
 
 import ochre
 from ochre import Dwelling, Simulator
-from ochre.Equipment import ALL_END_USES, LightingLoad, ScheduledLoad
+from ochre.Equipment import ALL_END_USES, ElectricResistanceWaterHeater, LightingLoad, ScheduledLoad
 from ochre.Models import OneNodeWaterModel, RCModel, StratifiedWaterModel, TwoNodeWaterModel
 from ochre.utils import load_csv
 
@@ -735,6 +735,312 @@ def case_water_tanks():
     }
 
 
+WATER_HEATER = "Electric Resistance Water Heater"
+
+
+def water_heater_row(eq):
+    """One water heater and its tank after `update`."""
+    tank = eq.model
+    return {
+        **equipment_row(eq),
+        "delivered_heat": float(eq.delivered_heat),
+        "sensible_gain": float(eq.sensible_gain),
+        "setpoint_temp": float(eq.setpoint_temp),
+        "deadband_temp": float(eq.deadband_temp),
+        "duty_cycle": [float(eq.duty_cycle_by_mode[mode]) for mode in eq.modes],
+        "tank_states": tank.states.tolist(),
+        "outlet_temp": float(tank.outlet_temp),
+        "h_delivered": float(tank.h_delivered),
+        "h_loss": float(tank.h_loss),
+        "h_unmet_load": float(tank.h_unmet_load),
+    }
+
+
+def water_heater_run(
+    name, seed, step_s, steps, properties, tempered_max, hot_max, description,
+    scheduled=None, control_keys=None, dead_grid=None,
+):
+    """Step one OCHRE electric resistance water heater.
+
+    `scheduled` adds schedule columns for setpoint, deadband or maximum power;
+    `control_keys` draws external control signals; `dead_grid` lists steps at
+    which a voltage of zero is written into the heater's schedule.
+    """
+    rng = np.random.default_rng(seed)
+    schedule = water_schedule(rng, steps, step_s, tempered_max, hot_max)
+    block = max(1, 1800 // step_s)
+    for column, (low, high) in (scheduled or {}).items():
+        values = np.repeat(np.round(rng.uniform(low, high, steps // block + 1), 2), block)[:steps]
+        schedule[column] = values.tolist()
+    control = control_series(rng, steps, control_keys) if control_keys else None
+    if control:
+        for signal in control:
+            if signal and "Load Fraction" in signal:
+                # A water heater takes a load fraction of 0 or 1 only.
+                signal["Load Fraction"] = 0.0 if signal["Load Fraction"] < 0.3 else 1.0
+    time_res = dt.timedelta(seconds=step_s)
+    eq = ElectricResistanceWaterHeater(
+        start_time=START,
+        time_res=time_res,
+        duration=time_res * steps,
+        schedule=pd.DataFrame(schedule, index=pd.date_range(START, periods=steps, freq=time_res)),
+        verbosity=9,
+        save_results=False,
+        **ZIP[WATER_HEATER],
+        **properties,
+    )
+    initial = eq.model.states.tolist()
+    use_ideal = bool(eq.use_ideal_capacity)
+    # Count the warnings of the heater and its tank instead of printing them.
+    warned = []
+    eq.warn = lambda *msg: warned.append(msg)
+    eq.model.warn = lambda *msg: warned.append(msg)
+    rows = []
+    for i in range(steps):
+        signal = dict(control[i]) if control and control[i] is not None else None
+        if dead_grid is None:
+            eq.update(control_signal=signal)
+        else:
+            eq.update_inputs()
+            eq.current_schedule["Voltage (-)"] = 0.0 if i in dead_grid else 1.0
+            eq.update_model(signal)
+            eq.update_results()
+        rows.append(water_heater_row(eq))
+    out = columns(rows)
+    out["mode_cycles"] = dict(eq.mode_cycles)
+    return {
+        "name": name,
+        "description": description,
+        "drive": "public" if dead_grid is None else "injected_voltage",
+        "step_s": step_s,
+        "properties": properties,
+        "use_ideal_capacity": use_ideal,
+        "initial_states": initial,
+        "schedule": schedule,
+        "control": control,
+        "dead_grid_steps": sorted(dead_grid) if dead_grid is not None else None,
+        "warnings": len(warned),
+        "outputs": out,
+    }
+
+
+def case_water_heaters():
+    base = {
+        "Tank Volume (L)": 189.27,
+        "Tank Height (m)": 1.22,
+        "UA (W/K)": 2.1,
+        "Setpoint Temperature (C)": 51.67,
+    }
+    setpoint = {"Setpoint": (46.0, 56.0)}
+    runs = [
+        water_heater_run(
+            "two_nodes_thermostat", 31, 60, 300, base, 12.0, 8.0,
+            "OCHRE's default water heater: two nodes, thermostat on both elements.",
+        ),
+        water_heater_run(
+            "twelve_nodes_thermostat", 32, 60, 200,
+            {**base, "water_nodes": 12, "Water Heating Minimum On Time": 2, "Water Heating Minimum Off Time": 1},
+            9.0, 6.0,
+            "Twelve nodes with elements at nodes 3 and 10 and minimum on and off times.",
+        ),
+        water_heater_run(
+            "two_nodes_ideal_10min", 33, 600, 150, base, 9.0, 6.0,
+            "Ideal capacity at a ten-minute step: duty cycles for both elements.",
+        ),
+        water_heater_run(
+            "one_node_ideal_15min", 34, 900, 120, {**base, "water_nodes": 1}, 4.0, 2.5,
+            "One node at ideal capacity, solved from the tank model.",
+        ),
+        water_heater_run(
+            "twelve_nodes_ideal_1min", 35, 60, 200,
+            {**base, "water_nodes": 12, "use_ideal_capacity": True}, 9.0, 6.0,
+            "Ideal capacity forced at a one-minute step on a twelve-node tank.",
+        ),
+        water_heater_run(
+            "scheduled_controls", 36, 60, 300,
+            {
+                **base,
+                "Efficiency (-)": 0.95,
+                "Max Setpoint Ramp Rate (C/min)": 0.2,
+                "Deadband Temperature (C)": 4.0,
+            },
+            12.0, 8.0,
+            "Setpoint, deadband and maximum power from the schedule, with a ramp rate.",
+            scheduled={
+                "Water Heating Setpoint (C)": (47.0, 56.0),
+                "Water Heating Deadband (C)": (3.0, 8.0),
+                "Water Heating Max Power (kW)": (2.5, 5.5),
+            },
+        ),
+        water_heater_run(
+            "external_control", 37, 60, 300,
+            {**base, "Capacity (W)": 5500.0, "Max Power (kW)": 5.0, "Max Tank Temperature (C)": 54.0},
+            12.0, 8.0,
+            "External setpoint (clipped at the maximum), deadband, maximum power and load fraction.",
+            control_keys={
+                "Setpoint": (46.0, 57.0),
+                "Deadband": (3.0, 8.0),
+                "Max Power": (2.0, 6.0),
+                "Load Fraction": (0.0, 1.0),
+            },
+        ),
+        water_heater_run(
+            "external_control_over_schedule", 38, 60, 300, base, 12.0, 8.0,
+            "External signals replace scheduled values for one step.",
+            scheduled={
+                "Water Heating Setpoint (C)": (47.0, 55.0),
+                "Water Heating Deadband (C)": (3.0, 8.0),
+                "Water Heating Max Power (kW)": (3.0, 5.5),
+            },
+            control_keys={"Setpoint": (46.0, 56.0), "Deadband": (3.0, 8.0), "Max Power": (2.0, 6.0)},
+        ),
+        water_heater_run(
+            "dead_grid", 39, 60, 240, base, 12.0, 8.0,
+            "A voltage of zero switches the heater off.",
+            control_keys=setpoint,
+            dead_grid=set(range(40, 75)) | set(range(200, 203)) | {230},
+        ),
+        water_heater_run(
+            "ideal_dead_grid", 40, 300, 120, base, 9.0, 6.0,
+            "A voltage of zero at ideal capacity.",
+            dead_grid=set(range(30, 42)) | {100},
+        ),
+    ]
+    return {
+        "meta": meta(
+            "water_heaters",
+            "public",
+            "Electric resistance water heaters; each run names how it was driven.",
+        ),
+        "runs": runs,
+    }
+
+
+def harness_dwelling(name, steps, step, equipment):
+    """A `Dwelling` holding `equipment` and no envelope, built without `Dwelling.__init__`."""
+    dwelling = object.__new__(Dwelling)
+    Simulator.__init__(
+        dwelling,
+        start_time=START,
+        time_res=step,
+        duration=step * steps,
+        name=name,
+        verbosity=9,
+        save_results=False,
+    )
+    dwelling.voltage = 1
+    dwelling.total_p_kw = 0
+    dwelling.total_q_kvar = 0
+    dwelling.total_gas_therms_per_hour = 0
+    dwelling.metrics_verbosity = 0
+    dwelling.envelope = NoEnvelope()
+    dwelling.zones_for_schedule = []
+    dwelling.equipment = {eq.name: eq for eq in equipment}
+    dwelling.sub_simulators.extend(equipment)
+    dwelling.equipment_by_end_use = {
+        end_use: [e for e in equipment if e.end_use == end_use] for end_use in ALL_END_USES
+    }
+    return dwelling
+
+
+def case_dwelling_harness_water_heater():
+    steps = 240
+    name = "harness"
+    rng = np.random.default_rng(41)
+    schedule = water_schedule(rng, steps, 60, 12.0, 8.0)
+    for column in ["MELs (kW)", "Indoor Lighting (kW)"]:
+        values = np.round(rng.uniform(0.0, 0.6, steps), 4)
+        values[rng.uniform(size=steps) < 0.15] = 0.0
+        schedule[column] = values.tolist()
+    # Nothing draws scheduled power here, so only the heater decides whether a dead grid sheds load.
+    for column in ["MELs (kW)", "Indoor Lighting (kW)"]:
+        for i in range(176, 186):
+            schedule[column][i] = 0.0
+
+    voltage = np.round(rng.uniform(0.92, 1.08, steps), 4)
+    voltage[::5] = 1.0
+    voltage[50:63] = 0.0
+    voltage[178:184] = 0.0
+    voltage = [None if rng.uniform() < 0.1 else float(v) for v in voltage]
+    indoor = np.round(20.0 + 1.5 * np.sin(np.arange(steps) / 40.0), 3).tolist()
+
+    heater_signals = control_series(rng, steps, {"Setpoint": (46.0, 56.0), "Deadband": (3.0, 8.0)})
+    other_signals = control_series(rng, steps, {"Load Fraction": (0.0, 1.2)})
+    control = []
+    for i, (heater, other) in enumerate(zip(heater_signals, other_signals)):
+        signal = {}
+        if heater is not None:
+            # By end use on even steps, by device name on odd ones.
+            signal["Water Heating" if i % 2 == 0 else WATER_HEATER] = heater
+        if other and rng.uniform() < 0.5:
+            signal["Other"] = other
+        if rng.uniform() < 0.05:
+            signal["Water Heating"] = {"Load Fraction": 0.0}
+        control.append(signal if signal or rng.uniform() < 0.5 else None)
+
+    index = pd.date_range(START, periods=steps, freq=STEP)
+    common = dict(
+        main_sim_name=name,
+        start_time=START,
+        time_res=STEP,
+        duration=STEP * steps,
+        schedule=pd.DataFrame(schedule, index=index),
+        verbosity=9,
+        save_results=False,
+    )
+    properties = {
+        "Tank Volume (L)": 189.27,
+        "Tank Height (m)": 1.22,
+        "UA (W/K)": 2.1,
+        "Setpoint Temperature (C)": 51.67,
+    }
+    equipment = [
+        ScheduledLoad(name="MELs", **common, **ZIP["MELs"]),
+        ElectricResistanceWaterHeater(**common, **ZIP[WATER_HEATER], **properties),
+        LightingLoad(name="Indoor Lighting", **common),
+    ]
+    dwelling = harness_dwelling(name, steps, STEP, equipment)
+    heater = equipment[1]
+    warned = []
+    heater.warn = lambda *msg: warned.append(msg)
+    heater.model.warn = lambda *msg: warned.append(msg)
+
+    rows, heater_rows = [], []
+    loads = {eq.name: [] for eq in (equipment[0], equipment[2])}
+    for i in range(steps):
+        inputs = {"Indoor Temperature (C)": indoor[i]}
+        if voltage[i] is not None:
+            inputs["Voltage (-)"] = voltage[i]
+        signal = None if control[i] is None else {k: dict(v) for k, v in control[i].items()}
+        results = dwelling.update(control_signal=signal, schedule_inputs=inputs)
+        rows.append({k: plain(v) for k, v in results.items() if k != "Time"})
+        heater_rows.append(water_heater_row(heater))
+        for eq_name in loads:
+            loads[eq_name].append(equipment_row(dwelling.equipment[eq_name]))
+
+    return {
+        "meta": meta(
+            "dwelling_harness_water_heater",
+            "dwelling_harness",
+            "OCHRE's Dwelling update methods over a water heater and two scheduled loads, "
+            "with an indoor temperature, a dead grid and control by end use and by device.",
+        ),
+        "time": {"step_s": 60, "steps": steps},
+        "equipment_order": [eq.name for eq in equipment],
+        "water_heater_properties": properties,
+        "schedule": schedule,
+        "voltage": voltage,
+        "indoor_temperature": indoor,
+        "control": control,
+        "warnings": len(warned),
+        "outputs": {
+            "dwelling": columns(rows),
+            "water_heater": columns(heater_rows),
+            "loads": {eq_name: columns(r) for eq_name, r in loads.items()},
+        },
+    }
+
+
 def case_zip_table():
     return {
         "meta": meta(
@@ -749,6 +1055,7 @@ def case_zip_table():
 CASES = [
     case_rc_models,
     case_water_tanks,
+    case_water_heaters,
     case_zip_table,
     case_scheduled_mels,
     case_scheduled_public_voltage,
@@ -756,6 +1063,7 @@ CASES = [
     case_lighting_min_times,
     case_scheduled_control,
     case_dwelling_harness,
+    case_dwelling_harness_water_heater,
 ]
 
 

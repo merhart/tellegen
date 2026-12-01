@@ -25,8 +25,9 @@
 //! the ZIP voltage model), scheduled loads and lighting, the dwelling's
 //! update with its handling of a dead grid and of control signals, and the
 //! state-space and RC network models ([`model`]) that battery temperature
-//! and the envelope are built from, and the stratified water tank
-//! ([`model::StratifiedWaterModel`]). No device uses the tank yet.
+//! and the envelope are built from, the stratified water tank
+//! ([`model::StratifiedWaterModel`]) and the electric resistance water
+//! heater with its thermostat and ideal-capacity control.
 //!
 //! # Where the default follows OCHRE and where you can leave it
 //!
@@ -78,16 +79,19 @@ pub mod model;
 pub mod request;
 pub mod schedule;
 pub mod scheduled;
+pub mod water_heater;
 pub mod zip;
 
 pub use dwelling::{Device, Dwelling, StepInputs, StepResult, Warning};
 pub use equipment::{Control, EndUse, EquipmentResult};
 pub use error::DwellingError;
 pub use request::{
-    DwellingSpec, EquipmentSpec, ModelOptions, ScheduledLoadSpec, TimeGrid, VoltageInput, ZipChoice,
+    DwellingSpec, ElectricResistanceWaterHeaterSpec, EquipmentSpec, ModelOptions,
+    ScheduledLoadSpec, TimeGrid, VoltageInput, WaterTankSpec, ZipChoice,
 };
 pub use schedule::ScheduleTable;
 pub use scheduled::ScheduledLoad;
+pub use water_heater::ElectricResistanceWaterHeater;
 pub use zip::{ZipAssignment, ZipModel};
 
 /// The OCHRE release the models are translated from and compared with.

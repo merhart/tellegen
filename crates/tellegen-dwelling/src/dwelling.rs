@@ -15,6 +15,7 @@ use crate::error::DwellingError;
 use crate::request::{DwellingSpec, EquipmentSpec, ModelOptions, TimeGrid, VoltageInput};
 use crate::schedule::ScheduleTable;
 use crate::scheduled::ScheduledLoad;
+use crate::water_heater::ElectricResistanceWaterHeater;
 
 /// Below this net power, in kW, a dwelling without a grid counts as balanced.
 const ISLAND_BALANCE_KW: f64 = 0.001;
@@ -22,7 +23,8 @@ const ISLAND_BALANCE_KW: f64 = 0.001;
 /// One device of a dwelling.
 #[derive(Clone, Debug)]
 pub enum Device {
-    Scheduled(ScheduledLoad),
+    Scheduled(Box<ScheduledLoad>),
+    ElectricResistanceWaterHeater(Box<ElectricResistanceWaterHeater>),
 }
 
 impl Device {
@@ -33,8 +35,11 @@ impl Device {
         options: &ModelOptions,
     ) -> Result<Self, DwellingError> {
         match spec {
-            EquipmentSpec::Scheduled(spec) => {
-                ScheduledLoad::new(spec, time, schedule, options).map(Device::Scheduled)
+            EquipmentSpec::Scheduled(spec) => ScheduledLoad::new(spec, time, schedule, options)
+                .map(|load| Device::Scheduled(Box::new(load))),
+            EquipmentSpec::ElectricResistanceWaterHeater(spec) => {
+                ElectricResistanceWaterHeater::new(spec, time, schedule, options)
+                    .map(|heater| Device::ElectricResistanceWaterHeater(Box::new(heater)))
             }
         }
     }
@@ -42,24 +47,28 @@ impl Device {
     pub fn name(&self) -> &str {
         match self {
             Device::Scheduled(d) => d.name(),
+            Device::ElectricResistanceWaterHeater(d) => d.name(),
         }
     }
 
     pub fn end_use(&self) -> EndUse {
         match self {
             Device::Scheduled(d) => d.end_use(),
+            Device::ElectricResistanceWaterHeater(_) => EndUse::WaterHeating,
         }
     }
 
     pub fn is_electric(&self) -> bool {
         match self {
             Device::Scheduled(d) => d.is_electric(),
+            Device::ElectricResistanceWaterHeater(_) => true,
         }
     }
 
     pub fn is_gas(&self) -> bool {
         match self {
             Device::Scheduled(d) => d.is_gas(),
+            Device::ElectricResistanceWaterHeater(_) => false,
         }
     }
 
@@ -67,12 +76,22 @@ impl Device {
     pub fn result(&self) -> EquipmentResult {
         match self {
             Device::Scheduled(d) => d.result(),
+            Device::ElectricResistanceWaterHeater(d) => d.result(),
         }
     }
 
-    fn update_inputs(&mut self) -> Result<(), DwellingError> {
+    fn update_inputs(&mut self, indoor_temperature_c: Option<f64>) -> Result<(), DwellingError> {
         match self {
             Device::Scheduled(d) => d.update_inputs(),
+            Device::ElectricResistanceWaterHeater(d) => d.update_inputs(indoor_temperature_c),
+        }
+    }
+
+    /// `Simulator.update_results` for the device.
+    fn update_results(&mut self) -> Result<(), DwellingError> {
+        match self {
+            Device::Scheduled(_) => Ok(()),
+            Device::ElectricResistanceWaterHeater(d) => d.update_results(),
         }
     }
 
@@ -83,12 +102,14 @@ impl Device {
     ) -> Result<(), DwellingError> {
         match self {
             Device::Scheduled(d) => d.update_model(voltage, control),
+            Device::ElectricResistanceWaterHeater(d) => d.update_model(voltage, control),
         }
     }
 
     fn take_warnings(&mut self) -> Vec<String> {
         match self {
             Device::Scheduled(d) => d.take_warnings(),
+            Device::ElectricResistanceWaterHeater(d) => d.take_warnings(),
         }
     }
 }
@@ -99,6 +120,11 @@ pub struct StepInputs {
     /// Per-unit voltage at the meter, OCHRE's "Voltage (-)"; 1 when absent.
     /// Zero is a dead grid.
     pub voltage_pu: Option<f64>,
+    /// OCHRE's "Indoor Temperature (C)": the air around the devices indoors,
+    /// which an OCHRE dwelling takes from its envelope. Until the envelope is
+    /// translated the host gives it here, or leaves it out and each device
+    /// reads the schedule column `Zone Temperature (C)`.
+    pub indoor_temperature_c: Option<f64>,
     /// Control signals by device name or by end-use name ("Lighting",
     /// "Other"). A device takes the signal under its own name, else the one
     /// under its end use.
@@ -235,13 +261,17 @@ impl Dwelling {
                 self.name, self.time.steps
             )));
         }
-        self.update_inputs(inputs.voltage_pu)?;
+        self.update_inputs(inputs.voltage_pu, inputs.indoor_temperature_c)?;
         self.update_model(&inputs.control)?;
-        Ok(self.update_results())
+        self.update_results()
     }
 
     /// `Dwelling.update_inputs`.
-    fn update_inputs(&mut self, voltage_pu: Option<f64>) -> Result<(), DwellingError> {
+    fn update_inputs(
+        &mut self,
+        voltage_pu: Option<f64>,
+        indoor_temperature_c: Option<f64>,
+    ) -> Result<(), DwellingError> {
         self.voltage = voltage_pu.unwrap_or(1.0);
         if self.voltage.is_nan() || self.voltage < 0.0 {
             return Err(DwellingError::InvalidRequest(format!(
@@ -262,7 +292,7 @@ impl Dwelling {
         self.device_voltage.fill(device_voltage);
         self.reset_totals();
         for device in &mut self.equipment {
-            device.update_inputs()?;
+            device.update_inputs(indoor_temperature_c)?;
         }
         Ok(())
     }
@@ -309,9 +339,10 @@ impl Dwelling {
     }
 
     /// `Dwelling.generate_results` and the end of `Simulator.update_results`.
-    fn update_results(&mut self) -> StepResult {
+    fn update_results(&mut self) -> Result<StepResult, DwellingError> {
         let mut warnings = Vec::new();
         for device in &mut self.equipment {
+            device.update_results()?;
             let equipment = device.name().to_owned();
             warnings.extend(device.take_warnings().into_iter().map(|message| Warning {
                 equipment: equipment.clone(),
@@ -328,7 +359,7 @@ impl Dwelling {
             warnings,
         };
         self.step += 1;
-        result
+        Ok(result)
     }
 
     fn reset_totals(&mut self) {

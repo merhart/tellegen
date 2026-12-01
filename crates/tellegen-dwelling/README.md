@@ -22,10 +22,13 @@ Translated so far:
 
 - the state-space model and RC thermal networks, with their own matrix
   exponential, that later devices are built from;
-- the stratified water tank: draws, heat injected by node, inversion mixing.
+- the stratified water tank: draws, heat injected by node, inversion mixing;
+- the electric resistance water heater: thermostat control of two elements,
+  ideal capacity at longer time steps, scheduled and external setpoint,
+  deadband and maximum power.
 
-Not translated yet: event-based loads, electric vehicles, water heater
-controls, batteries, PV, the envelope and HVAC.
+Not translated yet: event-based loads, electric vehicles, heat pump and gas
+water heaters, duty cycle control, batteries, PV, the envelope and HVAC.
 
 ```rust
 use tellegen_dwelling::{Dwelling, DwellingSpec, ScheduleTable, StepInputs};

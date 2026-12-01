@@ -26,10 +26,12 @@ Translated so far:
 | `Dwelling.update`: totals, end-use sums, control signals, dead grid | `Dwelling::step` |
 | `StateSpaceModel`, `RCModel`, `OneNodeRCModel` | `model::StateSpaceModel`, `model::RcModel` |
 | `StratifiedWaterModel`, `OneNodeWaterModel`, `TwoNodeWaterModel` | `model::StratifiedWaterModel` |
+| `WaterHeater`, `ElectricResistanceWaterHeater` | `ElectricResistanceWaterHeater` |
 
-The models in `model` are building blocks: no device uses the water tank
-yet. Event-based loads, electric vehicles, water heater controls, batteries,
-PV, the building envelope and HVAC are not translated yet.
+Event-based loads, electric vehicles, heat pump and gas water heaters,
+batteries, PV, the building envelope and HVAC are not translated yet. Neither
+is duty cycle control of a water heater from outside, nor OCHRE's equivalent
+battery model.
 
 ## Describe a dwelling
 
@@ -53,6 +55,30 @@ electric power and `Gas Grill (therms/hour)` for gas. A device may have
 either or both. Every column holds one value per time step; bringing a
 schedule onto the time grid is the caller's work.
 
+An electric resistance water heater is a tank with a setpoint:
+
+```json
+{
+  "kind": "electric_resistance_water_heater",
+  "tank": { "volume_l": 189.27, "height_m": 1.22, "ua_w_per_k": 2.1 },
+  "setpoint_c": 51.67
+}
+```
+
+The fields carry OCHRE's properties and defaults: a two-node tank, 4500 W
+elements, a 5.56 K deadband. `nodes` selects one, two or more tank nodes; with
+twelve, the elements sit at nodes 3 and 10. The heater reads the schedule
+columns `Water Heating (L/min)`, `Clothes Washer (L/min)`,
+`Dishwasher (L/min)`, `Mains Temperature (C)` and `Zone Temperature (C)`, and
+`Water Heating Setpoint (C)`, `Water Heating Deadband (C)` and
+`Water Heating Max Power (kW)` when they exist.
+
+At time steps under five minutes the heater switches its elements with a
+thermostat. From five minutes on it runs at ideal capacity, as OCHRE does: it
+delivers the heat the tank needs in the step, as a share of the step for each
+element. `use_ideal_capacity` overrides the choice; thermostat control is
+refused at steps of fifteen minutes and more.
+
 `zip` chooses the device's ZIP data: `"table"` (the default) takes the row of
 OCHRE's ZIP table for the device's name, as an OCHRE dwelling does; `"none"`
 gives no reactive power; `{"custom": {...}}` states the seven values.
@@ -64,10 +90,18 @@ gives no reactive power; `{"custom": {...}}` states the seven values.
 - `voltage_pu`: per-unit voltage at the meter, 1 when absent. Zero is a dead
   grid: the dwelling switches its electric devices off, and gas-fired devices
   keep running.
-- `control`: signals by device name or by end-use name (`Lighting`, `Other`).
-  A device takes the signal under its own name, else the one under its end
-  use. A scheduled load accepts `load_fraction`, `p_setpoint_kw` and
-  `gas_setpoint_therms_per_hour`.
+- `indoor_temperature_c`: the air around the water heater. An OCHRE dwelling
+  takes it from its envelope; until the envelope is translated the host
+  gives it here, or leaves it out and the schedule column
+  `Zone Temperature (C)` is used.
+- `control`: signals by device name or by end-use name (`Water Heating`,
+  `Lighting`, `Other`). A device takes the signal under its own name, else
+  the one under its end use. A scheduled load accepts `load_fraction`,
+  `p_setpoint_kw` and `gas_setpoint_therms_per_hour`. A water heater accepts
+  `setpoint_c`, `deadband_k`, `max_power_kw` and a `load_fraction` of 0 (off)
+  or 1. A setpoint above the heater's maximum tank temperature is lowered to
+  it, with a warning. Each of the three replaces a scheduled value for that
+  step only; without a schedule column it stays until changed again.
 
 The result holds the dwelling's electric, reactive and gas power, every
 device's power and mode, and any warnings. Values keep OCHRE's units (kW,
@@ -122,6 +156,17 @@ input matrix loses digits: at short time steps and in stiff networks.
 Six water tanks (twelve, four, two and one node) run with scheduled draws and
 heat injected by node. Node temperatures agree within a relative 1e-10 and
 heat flows within 1e-8; the largest differences seen are 2e-12 and 2e-9.
+
+Ten water heater runs cover thermostat and ideal-capacity control, one, two
+and twelve nodes, scheduled and external setpoints, minimum on and off times
+and a dead grid. Modes, the time in each mode and the number of warnings are
+equal; temperatures, duty cycles and power agree within 1e-10 (7e-12 seen).
+A dwelling with a water heater and two scheduled loads is compared the same
+way, the heater's reaction to a dead grid included.
+
+OCHRE writes a tank's average, highest and lowest temperature before it
+advances the tank, so those results describe the start of the time step.
+`tank().temperatures()` after a step describes its end.
 
 Three kinds of reference run exist, and each file names its own: OCHRE's
 public update call; a device run with the voltage written into its schedule,

@@ -14,6 +14,7 @@ use crate::zip::{run_zip, ZipAssignment, ZipData};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum EndUse {
+    WaterHeating,
     Lighting,
     Other,
 }
@@ -22,6 +23,7 @@ impl EndUse {
     /// OCHRE's name, the key a control signal uses to address the end use.
     pub fn name(self) -> &'static str {
         match self {
+            EndUse::WaterHeating => "Water Heating",
             EndUse::Lighting => "Lighting",
             EndUse::Other => "Other",
         }
@@ -35,7 +37,9 @@ impl EndUse {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Control {
-    /// OCHRE's "Load Fraction": multiplies the scheduled electric and gas power.
+    /// OCHRE's "Load Fraction": multiplies the scheduled electric and gas
+    /// power of a scheduled load. A water heater takes only 1 (no effect) or
+    /// 0 (off).
     #[serde(default)]
     pub load_fraction: Option<f64>,
     /// OCHRE's "P Setpoint": replaces the scheduled electric power, in kW.
@@ -44,6 +48,16 @@ pub struct Control {
     /// OCHRE's "Gas Setpoint": replaces the scheduled gas power, in therms/hour.
     #[serde(default)]
     pub gas_setpoint_therms_per_hour: Option<f64>,
+    /// OCHRE's "Setpoint" for a water heater, in degrees C. It replaces a
+    /// scheduled setpoint for the step; without a schedule it stays.
+    #[serde(default)]
+    pub setpoint_c: Option<f64>,
+    /// OCHRE's "Deadband" for a water heater, in K, with the same rule.
+    #[serde(default)]
+    pub deadband_k: Option<f64>,
+    /// OCHRE's "Max Power" for a water heater, in kW, with the same rule.
+    #[serde(default)]
+    pub max_power_kw: Option<f64>,
 }
 
 impl Control {
@@ -51,6 +65,9 @@ impl Control {
         self.load_fraction.is_none()
             && self.p_setpoint_kw.is_none()
             && self.gas_setpoint_therms_per_hour.is_none()
+            && self.setpoint_c.is_none()
+            && self.deadband_k.is_none()
+            && self.max_power_kw.is_none()
     }
 }
 

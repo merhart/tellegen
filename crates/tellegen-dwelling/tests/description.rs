@@ -1,0 +1,87 @@
+//! The dwelling description as a host writes it in JSON.
+
+use tellegen_dwelling::{Dwelling, DwellingSpec, EndUse, ScheduleTable, StepInputs};
+
+const DESCRIPTION: &str = r#"{
+    "time": { "step_s": 60, "steps": 2 },
+    "equipment": [
+        { "kind": "scheduled", "name": "MELs" },
+        { "kind": "scheduled", "name": "Indoor Lighting", "end_use": "lighting" },
+        {
+            "kind": "electric_resistance_water_heater",
+            "tank": { "volume_l": 189.27, "height_m": 1.22, "ua_w_per_k": 2.1 },
+            "setpoint_c": 51.67
+        }
+    ]
+}"#;
+
+fn schedule() -> ScheduleTable {
+    ScheduleTable::from_json(
+        r#"{
+            "MELs (kW)": [0.2, 0.3],
+            "Indoor Lighting (kW)": [0.0, 0.1],
+            "Water Heating (L/min)": [0.0, 6.0],
+            "Mains Temperature (C)": [10.0, 10.0],
+            "Zone Temperature (C)": [20.0, 20.0]
+        }"#,
+    )
+    .expect("a schedule table")
+}
+
+#[test]
+fn a_described_dwelling_builds_and_steps() {
+    let spec = DwellingSpec::from_json(DESCRIPTION).expect("a description");
+    assert!(spec.options.is_ochre());
+    let mut dwelling = Dwelling::new(&spec, &schedule()).expect("a dwelling");
+    let first = dwelling.step(&StepInputs::default()).expect("a step");
+    assert_eq!(first.equipment.len(), 3);
+    // The tank starts just under its setpoint, so the heater is off.
+    assert_eq!(first.end_use_electric_kw(EndUse::WaterHeating), 0.0);
+    assert_eq!(first.power_w(), 200.0);
+    let second = dwelling.step(&StepInputs::default()).expect("a step");
+    assert!((second.power_w() - 400.0).abs() < 1e-9);
+    assert_eq!(
+        dwelling
+            .step(&StepInputs::default())
+            .expect_err("the end")
+            .code(),
+        "state"
+    );
+}
+
+#[test]
+fn a_description_round_trips_through_json() {
+    let spec = DwellingSpec::from_json(DESCRIPTION).expect("a description");
+    let text = serde_json::to_string(&spec).expect("JSON");
+    assert_eq!(
+        DwellingSpec::from_json(&text).expect("the same description"),
+        spec
+    );
+}
+
+#[test]
+fn unknown_fields_and_missing_columns_are_refused() {
+    let misspelled = DESCRIPTION.replace("setpoint_c", "setpoint");
+    assert_eq!(
+        DwellingSpec::from_json(&misspelled)
+            .expect_err("a misspelled field")
+            .code(),
+        "invalid_request"
+    );
+    let spec = DwellingSpec::from_json(DESCRIPTION).expect("a description");
+    let mut table = ScheduleTable::new();
+    table.insert("MELs (kW)", vec![0.2, 0.3]);
+    assert_eq!(
+        Dwelling::new(&spec, &table)
+            .expect_err("no lighting column")
+            .code(),
+        "schedule"
+    );
+    table.insert("Indoor Lighting (kW)", vec![0.0]);
+    assert_eq!(
+        Dwelling::new(&spec, &table)
+            .expect_err("a short column")
+            .code(),
+        "schedule"
+    );
+}
