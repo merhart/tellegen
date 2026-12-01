@@ -527,6 +527,26 @@ fn a_dwelling_with_a_battery_matches_ochre_through_outages() {
         };
         let row = result.equipment.last().expect("a battery row");
         assert_eq!(row.mode, battery_mode[step], "battery mode at step {step}");
+        // The storage view of the step, as the dwelling's results carry it.
+        let ebm = &reference["outputs"]["ebm"];
+        let stores: Vec<&str> = result.storage().map(|(name, _)| name).collect();
+        assert_eq!(stores, ["Electric Resistance Water Heater", "Battery"]);
+        for (name, storage) in result.storage() {
+            let key = if name == "Battery" {
+                "battery"
+            } else {
+                "water_heater"
+            };
+            common::check_storage(&mut deviation, storage, &ebm[key][step], step);
+        }
+        let fixed = result.end_use_electric_kw(EndUse::Other)
+            + result.end_use_electric_kw(EndUse::Lighting);
+        deviation.check(
+            result.inflexible_electric_kw(),
+            fixed,
+            "inflexible power",
+            step,
+        );
         #[allow(clippy::cast_precision_loss)]
         let seconds = battery.time_in_mode_s() as f64;
         assert_eq!(

@@ -34,8 +34,7 @@ OCHRE samples a vehicle's parking events from charging data; here the caller
 gives them, and that sampling is not translated. Event-based appliances
 (washer, dryer, dishwasher, range), heat pump and gas water heaters, PV, gas
 generators, the building envelope and HVAC are not translated yet. Neither is
-duty cycle control of a water heater from outside, nor OCHRE's equivalent
-battery model.
+duty cycle control of a water heater from outside.
 
 ## Describe a dwelling
 
@@ -177,6 +176,54 @@ kvar, therms/hour) so they can be laid beside OCHRE's output; `power_w()` and
 `reactive_var()` give the meter power in the watts and var of a PowerIO
 distribution load.
 
+## What a controller sees
+
+A home energy management strategy should not need one interface per device.
+Each device that stores energy therefore also reports itself as a battery,
+in the terms of OCHRE's "equivalent battery model":
+
+| Field | Meaning |
+| --- | --- |
+| `energy_kwh` | energy stored now |
+| `min_energy_kwh`, `max_energy_kwh` | the range it should stay in |
+| `max_power_kw` | the most electric power it can take |
+| `efficiency` | stored energy per electric energy taken |
+| `baseline_power_kw` | what leaves the store without control |
+| `max_discharge_power_kw`, `discharge_efficiency` | only for a device that can feed power back |
+
+`StepResult::storage()` lists these devices; `inflexible_electric_kw()` is
+the power of everything else, which a controller has to take as given.
+
+| Device | Energy | Range | Baseline power |
+| --- | --- | --- | --- |
+| Water heater | heat in the tank above 0 degrees C, at the temperature the lower thermostat reads | the two ends of the deadband | heat lost and hot water drawn in the step |
+| Electric vehicle | state of charge times capacity | empty to full | in the step it arrives, the power that drains a full battery to its arrival state of charge in one step; else zero |
+| Battery | state of charge times capacity | zero to capacity | self-discharge |
+
+These are OCHRE's definitions, with their simplifications. A water heater's
+energy looks at one temperature, not the whole tank. A vehicle's maximum
+power is its charger's, whatever limit a control signal has set, and its view
+does not say whether it is parked; `ElectricVehicle::parked` does. A
+battery's power limits already account for the energy left to its state of
+charge limits in one time step.
+
+The view is the same for every device; the control signals are not. A battery
+and a vehicle take a power, a water heater a temperature setpoint, a maximum
+power or an off switch. A controller that thinks in power needs a small
+translation for the water heater, which belongs to the controller's side.
+
+OCHRE computes the view with a step's results, before it advances the device:
+the energy in a step's result is the one at the start of that step, the
+baseline power the one during it. `equivalent_battery()` on a device gives
+the view of its present state at any time, so after a step it holds the
+energy the next step starts with.
+
+Hot water for a washing machine or a dishwasher is a choice of input. Where
+machines fill with hot water, as in North America, give the schedule columns
+`Clothes Washer (L/min)` and `Dishwasher (L/min)`. Where they fill cold and
+heat the water themselves, as is usual in Europe, leave the columns out and
+put the heating into the appliance's electric power.
+
 ## Two behaviors of OCHRE the default reproduces
 
 The default options reproduce OCHRE 0.9.2. Two of its behaviors matter for any
@@ -258,6 +305,10 @@ grid, a stay under way at the start, stays back to back, a stay of no length,
 a stay delayed past its end, every control signal, minimum times and a dead
 grid that leaves charge unmet. Power, state of charge, unmet load and the
 parked flag agree within 1e-12; the largest difference seen is 1e-16.
+
+The storage view of the water heater, the vehicle and the battery is compared
+with OCHRE's equivalent battery model at every step of all those runs and in
+the dwelling, within the same bounds.
 
 OCHRE writes a tank's average, highest and lowest temperature before it
 advances the tank, so those results describe the start of the time step.

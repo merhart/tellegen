@@ -128,6 +128,13 @@ fn water_heaters_match_ochre_at_every_step() {
             heater
                 .update_model(voltage, signal.as_ref())
                 .expect("the model runs");
+            // OCHRE writes the equivalent battery model before the tank advances.
+            common::check_storage(
+                &mut state,
+                &heater.equivalent_battery(),
+                &out["ebm"][step],
+                step,
+            );
             heater.update_results().expect("temperatures in range");
             warnings += heater.take_warnings().len();
 

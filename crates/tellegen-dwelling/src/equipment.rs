@@ -117,6 +117,37 @@ impl Control {
     }
 }
 
+/// A device seen as a battery: the common description OCHRE gives its
+/// flexible devices, the "equivalent battery model", so that a controller
+/// can treat a water tank, a vehicle and a battery alike. The state follows
+/// `dE/dt = efficiency * P - baseline_power`, with the energy between its
+/// bounds and the power between zero and `max_power_kw`.
+///
+/// OCHRE computes it with a step's results, before it advances the device:
+/// the energy is the one at the start of the step, the baseline power the
+/// one during it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct EquivalentBattery {
+    /// "EBM Energy (kWh)": the energy stored now.
+    pub energy_kwh: f64,
+    /// "EBM Min Energy (kWh)": the least the device should hold.
+    pub min_energy_kwh: f64,
+    /// "EBM Max Energy (kWh)": the most it can hold.
+    pub max_energy_kwh: f64,
+    /// "EBM Max Power (kW)": the most electric power it can take.
+    pub max_power_kw: f64,
+    /// "EBM Efficiency (-)": stored energy per electric energy taken.
+    pub efficiency: f64,
+    /// "EBM Baseline Power (kW)": what leaves the store without control:
+    /// standing losses, hot water drawn, a vehicle's driving.
+    pub baseline_power_kw: f64,
+    /// "EBM Max Discharge Power (kW)", negative, for a device that can feed
+    /// power back.
+    pub max_discharge_power_kw: Option<f64>,
+    /// "EBM Discharge Efficiency (-)", likewise.
+    pub discharge_efficiency: Option<f64>,
+}
+
 /// One device at the end of a time step.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct EquipmentResult {
@@ -130,6 +161,9 @@ pub struct EquipmentResult {
     pub gas_therms_per_hour: f64,
     /// OCHRE's "Mode".
     pub mode: &'static str,
+    /// The device as a battery, when it stores energy: a water heater, an
+    /// electric vehicle or a battery.
+    pub storage: Option<EquivalentBattery>,
 }
 
 /// The modes of a device that is either on or off, in OCHRE's order.
@@ -244,6 +278,7 @@ impl Core {
             reactive_kvar: self.reactive_kvar,
             gas_therms_per_hour: self.gas_therms_per_hour,
             mode: self.mode_name(),
+            storage: None,
         }
     }
 }

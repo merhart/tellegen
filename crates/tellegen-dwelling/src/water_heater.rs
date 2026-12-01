@@ -4,10 +4,10 @@
 //! Translated from `WaterHeater` and `ElectricResistanceWaterHeater` of OCHRE
 //! 0.9.2 (`ochre/Equipment/WaterHeater.py`, BSD-3-Clause,
 //! `licenses/OCHRE-LICENSE`). Duty cycle control from outside
-//! (`run_duty_cycle_control`) and the equivalent battery model are not
-//! translated; setpoint, deadband, maximum power and load fraction are.
+//! (`run_duty_cycle_control`) is not translated; setpoint, deadband, maximum
+//! power and load fraction are.
 
-use crate::equipment::{Control, Core, EndUse, EquipmentResult};
+use crate::equipment::{Control, Core, EndUse, EquipmentResult, EquivalentBattery};
 use crate::error::DwellingError;
 use crate::model::water::{
     StratifiedWaterModel, TankLoss, WaterInputs, WaterTank, DEFAULT_DEADBAND_K,
@@ -18,6 +18,8 @@ use crate::request::{
 };
 use crate::schedule::ScheduleTable;
 use crate::zip::{ZipData, ZipModel};
+
+const JOULES_PER_KWH: f64 = 3.6e6;
 
 /// The modes of an electric resistance water heater, in OCHRE's order.
 const MODES: &[&str] = &["Upper On", "Lower On", "Off"];
@@ -331,7 +333,40 @@ impl ElectricResistanceWaterHeater {
 
     /// The heater as the last `update_model` left it.
     pub fn result(&self) -> EquipmentResult {
-        self.core.result()
+        EquipmentResult {
+            storage: Some(self.equivalent_battery()),
+            ..self.core.result()
+        }
+    }
+
+    /// `WaterHeater.make_equivalent_battery_model`: the tank as a battery.
+    /// Its energy is the heat in the water above 0 degrees C, taken at the
+    /// temperature the lower thermostat reads; its bounds are the two ends of
+    /// the deadband; its baseline power is the heat lost and drawn.
+    pub fn equivalent_battery(&self) -> EquivalentBattery {
+        let capacitance: f64 = self
+            .tank
+            .rc()
+            .capacitances()
+            .iter()
+            .fold(0.0, |sum, c| sum + c);
+        let kwh_per_k = capacitance / JOULES_PER_KWH;
+        let temperatures = self.tank.temperatures();
+        let tank_temperature = if self.tank.n_nodes() <= 2 {
+            temperatures[self.lower]
+        } else {
+            (temperatures[self.lower] + temperatures[self.lower - 1]) / 2.0
+        };
+        EquivalentBattery {
+            energy_kwh: kwh_per_k * tank_temperature,
+            min_energy_kwh: kwh_per_k * (self.setpoint_c - self.deadband_k),
+            max_energy_kwh: kwh_per_k * self.setpoint_c,
+            max_power_kw: self.capacity_rated_w / self.efficiency / 1000.0,
+            efficiency: self.efficiency,
+            baseline_power_kw: (self.tank.heat_loss_w() + self.tank.heat_delivered_w()) / 1000.0,
+            max_discharge_power_kw: None,
+            discharge_efficiency: None,
+        }
     }
 
     /// Warnings raised since the last call, oldest first.

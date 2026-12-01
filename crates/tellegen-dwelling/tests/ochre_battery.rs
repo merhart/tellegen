@@ -110,6 +110,14 @@ fn batteries_match_ochre_at_every_step() {
             battery
                 .update_model(voltage, signal.as_ref())
                 .expect("the model runs");
+            // OCHRE writes the equivalent battery model before the state of
+            // charge advances.
+            common::check_storage(
+                &mut deviation,
+                &battery.equivalent_battery(),
+                &out["ebm"][step],
+                step,
+            );
             battery.update_results();
             warnings += battery.take_warnings().len();
 

@@ -90,6 +90,27 @@ def equipment_row(eq):
     }
 
 
+EBM_KEYS = [
+    "Energy (kWh)",
+    "Min Energy (kWh)",
+    "Max Energy (kWh)",
+    "Max Power (kW)",
+    "Efficiency (-)",
+    "Baseline Power (kW)",
+    "Max Discharge Power (kW)",
+    "Discharge Efficiency (-)",
+]
+
+
+def ebm_values(results, end_use):
+    """OCHRE's equivalent battery model of one end use, in the order of EBM_KEYS.
+
+    OCHRE writes it with a step's results when `save_ebm_results` is set.
+    """
+    values = [results.get(f"{end_use} EBM {key}") for key in EBM_KEYS]
+    return [None if value is None else float(value) for value in values]
+
+
 def columns(rows):
     return {key: [row[key] for row in rows] for key in rows[0]}
 
@@ -820,6 +841,7 @@ def water_heater_run(
         schedule=pd.DataFrame(schedule, index=pd.date_range(START, periods=steps, freq=time_res)),
         verbosity=9,
         save_results=False,
+        save_ebm_results=True,
         **ZIP[WATER_HEATER],
         **properties,
     )
@@ -833,13 +855,13 @@ def water_heater_run(
     for i in range(steps):
         signal = dict(control[i]) if control and control[i] is not None else None
         if dead_grid is None:
-            eq.update(control_signal=signal)
+            results = eq.update(control_signal=signal)
         else:
             eq.update_inputs()
             eq.current_schedule["Voltage (-)"] = 0.0 if i in dead_grid else 1.0
             eq.update_model(signal)
-            eq.update_results()
-        rows.append(water_heater_row(eq))
+            results = eq.update_results()
+        rows.append({**water_heater_row(eq), "ebm": ebm_values(results, eq.end_use)})
     out = columns(rows)
     out["mode_cycles"] = dict(eq.mode_cycles)
     return {
@@ -1002,6 +1024,7 @@ def battery_run(
         schedule=pd.DataFrame(schedule, index=index) if schedule else None,
         verbosity=9,
         save_results=False,
+        save_ebm_results=True,
         **kwargs,
     )
     warned = []
@@ -1015,13 +1038,13 @@ def battery_run(
             inputs["pv_power"] = pv_power[i]
         signal = dict(control[i]) if control and control[i] is not None else None
         if dead_grid is None:
-            eq.update(control_signal=signal, schedule_inputs=inputs)
+            results = eq.update(control_signal=signal, schedule_inputs=inputs)
         else:
             eq.update_inputs(inputs)
             eq.current_schedule["Voltage (-)"] = 0.0 if i in dead_grid else 1.0
             eq.update_model(signal)
-            eq.update_results()
-        rows.append(battery_row(eq))
+            results = eq.update_results()
+        rows.append({**battery_row(eq), "ebm": ebm_values(results, eq.end_use)})
     return {
         "name": name,
         "description": description,
@@ -1156,6 +1179,7 @@ def ev_run(name, step_s, steps, description, events, control=None, dead_grid=Non
         event_schedule=event_schedule,
         verbosity=9,
         save_results=False,
+        save_ebm_results=True,
         **kwargs,
     )
     warned = []
@@ -1167,13 +1191,13 @@ def ev_run(name, step_s, steps, description, events, control=None, dead_grid=Non
     for i in range(steps):
         signal = dict(signals[i]) if signals[i] is not None else None
         if dead_grid is None:
-            eq.update(control_signal=signal)
+            results = eq.update(control_signal=signal)
         else:
             eq.update_inputs()
             eq.current_schedule["Voltage (-)"] = 0.0 if i in dead_grid else 1.0
             eq.update_model(signal)
-            eq.update_results()
-        rows.append(ev_row(eq))
+            results = eq.update_results()
+        rows.append({**ev_row(eq), "ebm": ebm_values(results, eq.end_use)})
     return {
         "name": name,
         "description": description,
@@ -1453,10 +1477,12 @@ def case_dwelling_harness_battery():
     battery_arguments = {"self_consumption_mode": True, "capacity_kwh": 13.5, "soc_init": 0.6}
     equipment = [
         ScheduledLoad(name="MELs", **common, **ZIP["MELs"]),
-        ElectricResistanceWaterHeater(**common, **ZIP[WATER_HEATER], **properties),
+        ElectricResistanceWaterHeater(
+            **common, save_ebm_results=True, **ZIP[WATER_HEATER], **properties
+        ),
         LightingLoad(name="Indoor Lighting", **common),
         # A dwelling moves its battery to the end of the update order.
-        Battery(**common, **battery_arguments),
+        Battery(**common, save_ebm_results=True, **battery_arguments),
     ]
     dwelling = harness_dwelling(name, steps, step, equipment)
     battery = equipment[3]
@@ -1464,7 +1490,7 @@ def case_dwelling_harness_battery():
     for eq in (equipment[1], equipment[1].model, battery):
         eq.warn = lambda *msg: warned.append(msg)
 
-    rows, battery_rows = [], []
+    rows, battery_rows, ebm_rows = [], [], []
     for i in range(steps):
         inputs = {"Indoor Temperature (C)": indoor[i]}
         if voltage[i] is not None:
@@ -1473,6 +1499,9 @@ def case_dwelling_harness_battery():
         results = dwelling.update(control_signal=signal, schedule_inputs=inputs)
         rows.append({k: plain(v) for k, v in results.items() if k != "Time"})
         battery_rows.append(battery_row(battery))
+        ebm_rows.append(
+            {"water_heater": ebm_values(results, "Water Heating"), "battery": ebm_values(results, "Battery")}
+        )
 
     return {
         "meta": meta(
@@ -1490,7 +1519,11 @@ def case_dwelling_harness_battery():
         "indoor_temperature": indoor,
         "control": control,
         "warnings": len(warned),
-        "outputs": {"dwelling": columns(rows), "battery": columns(battery_rows)},
+        "outputs": {
+            "dwelling": columns(rows),
+            "battery": columns(battery_rows),
+            "ebm": columns(ebm_rows),
+        },
     }
 
 

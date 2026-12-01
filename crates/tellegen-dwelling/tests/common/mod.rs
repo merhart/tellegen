@@ -119,6 +119,47 @@ pub fn zip_choice(value: &Value) -> ZipChoice {
     }
 }
 
+/// Compare a device's storage view with OCHRE's equivalent battery model,
+/// given in the order of `EBM_KEYS` in `make_reference.py`.
+pub fn check_storage(
+    deviation: &mut Deviation,
+    storage: &tellegen_dwelling::EquivalentBattery,
+    expected: &Value,
+    step: usize,
+) {
+    let here = [
+        Some(storage.energy_kwh),
+        Some(storage.min_energy_kwh),
+        Some(storage.max_energy_kwh),
+        Some(storage.max_power_kw),
+        Some(storage.efficiency),
+        Some(storage.baseline_power_kw),
+        storage.max_discharge_power_kw,
+        storage.discharge_efficiency,
+    ];
+    let names = [
+        "stored energy",
+        "minimum energy",
+        "maximum energy",
+        "maximum power",
+        "storage efficiency",
+        "baseline power",
+        "maximum discharge power",
+        "discharge efficiency",
+    ];
+    for ((value, expected), name) in here
+        .iter()
+        .zip(expected.as_array().expect("EBM"))
+        .zip(names)
+    {
+        match (value, expected.as_f64()) {
+            (Some(value), Some(expected)) => deviation.check(*value, expected, name, step),
+            (None, None) => {}
+            other => panic!("{name} at step {step}: {other:?}"),
+        }
+    }
+}
+
 /// One of OCHRE's control dictionaries; `null` and `{}` are both no signal.
 pub fn control(value: &Value) -> Option<Control> {
     const KEYS: [&str; 14] = [

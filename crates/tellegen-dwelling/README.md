@@ -37,6 +37,10 @@ Translated so far:
   arrival, and control by delay, power, rate of charge and maximum state of
   charge.
 
+- the equivalent battery model: every device that stores energy also
+  reports itself as a battery (energy, range, maximum power, efficiency,
+  baseline power), so a controller can treat them alike.
+
 Not translated yet: event-based appliances, OCHRE's sampling of vehicle
 parking events, heat pump and gas
 water heaters, duty cycle control, PV, gas generators, the envelope and HVAC.

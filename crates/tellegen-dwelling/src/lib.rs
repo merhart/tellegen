@@ -33,6 +33,14 @@
 //! self-consumption, state of charge limits and capacity fade, and the
 //! electric vehicle that charges during parking events the caller gives.
 //!
+//! # For a controller
+//!
+//! Each step returns, beside every device's power, the devices that store
+//! energy as batteries ([`EquivalentBattery`], OCHRE's equivalent battery
+//! model) and the power of the rest ([`StepResult::storage`],
+//! [`StepResult::inflexible_electric_kw`]). Control goes back as [`Control`]
+//! signals by device or end-use name. The crate holds no control strategy.
+//!
 //! # Where the default follows OCHRE and where you can leave it
 //!
 //! [`ModelOptions::default`] reproduces OCHRE 0.9.2, including two behaviors a
@@ -90,7 +98,7 @@ pub mod zip;
 
 pub use battery::Battery;
 pub use dwelling::{Device, Dwelling, StepInputs, StepResult, Warning};
-pub use equipment::{Control, EndUse, EquipmentResult};
+pub use equipment::{Control, EndUse, EquipmentResult, EquivalentBattery};
 pub use error::DwellingError;
 pub use ev::ElectricVehicle;
 pub use request::{

@@ -123,6 +123,14 @@ fn electric_vehicles_match_ochre_at_every_step() {
             vehicle
                 .update_model(voltage, signal.as_ref())
                 .expect("the model runs");
+            // OCHRE writes the equivalent battery model before the state of
+            // charge advances.
+            common::check_storage(
+                &mut deviation,
+                &vehicle.equivalent_battery(),
+                &out["ebm"][step],
+                step,
+            );
             vehicle.update_results();
             warnings += vehicle.take_warnings().len();
 

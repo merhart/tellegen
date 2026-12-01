@@ -5,10 +5,11 @@
 //! BSD-3-Clause, `licenses/OCHRE-LICENSE`). The parking events come from the
 //! caller, as OCHRE's `event_schedule` argument takes them. OCHRE's own
 //! sampling of events from EVI-Pro charging data is not translated, so the
-//! model draws no random numbers. The equivalent battery model is not
-//! translated either.
+//! model draws no random numbers.
 
-use crate::equipment::{Control, Core, EndUse, EquipmentResult, OFF, ON, ON_OFF};
+use crate::equipment::{
+    Control, Core, EndUse, EquipmentResult, EquivalentBattery, OFF, ON, ON_OFF,
+};
 use crate::error::DwellingError;
 use crate::request::{
     ChargingLevel, ElectricVehicleSpec, ModelOptions, TimeGrid, VehicleType, ZipChoice,
@@ -56,6 +57,7 @@ fn round_to_step(seconds: i64, step_s: i64) -> i64 {
 #[derive(Clone, Debug)]
 pub struct ElectricVehicle {
     core: Core,
+    step_s: f64,
     hours_per_step: f64,
     capacity_kwh: f64,
     max_power_kw: f64,
@@ -165,6 +167,7 @@ impl ElectricVehicle {
                 zip,
                 options.zip_assignment,
             ),
+            step_s: f64::from(time.step_s),
             hours_per_step: f64::from(time.step_s) / 3600.0,
             capacity_kwh,
             max_power_kw,
@@ -274,7 +277,33 @@ impl ElectricVehicle {
 
     /// The vehicle as the last `update_model` left it.
     pub fn result(&self) -> EquipmentResult {
-        self.core.result()
+        EquipmentResult {
+            storage: Some(self.equivalent_battery()),
+            ..self.core.result()
+        }
+    }
+
+    /// `ElectricVehicle.make_equivalent_battery_model`: the vehicle as a
+    /// battery. In the step it arrives, the baseline power is the power that
+    /// would drain a full battery to the arrival state of charge in one step:
+    /// the driving since it left, seen all at once.
+    pub fn equivalent_battery(&self) -> EquivalentBattery {
+        let baseline_power_kw = if self.step == self.event_start {
+            let start_soc = self.events[self.event_index].start_soc;
+            (1.0 - start_soc) * self.capacity_kwh / self.step_s * 3600.0
+        } else {
+            0.0
+        };
+        EquivalentBattery {
+            energy_kwh: self.soc * self.capacity_kwh,
+            min_energy_kwh: 0.0,
+            max_energy_kwh: self.capacity_kwh,
+            max_power_kw: self.max_power_kw,
+            efficiency: EFFICIENCY,
+            baseline_power_kw,
+            max_discharge_power_kw: None,
+            discharge_efficiency: None,
+        }
     }
 
     /// Warnings raised since the last call, oldest first.

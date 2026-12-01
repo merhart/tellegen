@@ -207,6 +207,23 @@ impl StepResult {
             .fold(0.0, |sum, e| sum + value(e))
     }
 
+    /// The devices that store energy, each as a battery: what a controller
+    /// can shift.
+    pub fn storage(&self) -> impl Iterator<Item = (&str, &crate::equipment::EquivalentBattery)> {
+        self.equipment
+            .iter()
+            .filter_map(|e| e.storage.as_ref().map(|storage| (e.name.as_str(), storage)))
+    }
+
+    /// The electric power of the devices that store no energy, in kW: what a
+    /// controller has to take as given.
+    pub fn inflexible_electric_kw(&self) -> f64 {
+        self.equipment
+            .iter()
+            .filter(|e| e.storage.is_none())
+            .fold(0.0, |sum, e| sum + e.electric_kw)
+    }
+
     /// OCHRE's "<end use> Electric Power (kW)", summed in the dwelling's order.
     pub fn end_use_electric_kw(&self, end_use: EndUse) -> f64 {
         self.end_use_sum(end_use, |e| e.electric_kw)
@@ -381,7 +398,11 @@ impl Dwelling {
     /// `Dwelling.generate_results` and the end of `Simulator.update_results`.
     fn update_results(&mut self) -> Result<StepResult, DwellingError> {
         let mut warnings = Vec::new();
+        let mut equipment_results = Vec::with_capacity(self.equipment.len());
         for device in &mut self.equipment {
+            // As in OCHRE, a device reports before it advances, so a stored
+            // energy in its result is the one at the start of the step.
+            equipment_results.push(device.result());
             device.update_results()?;
             let equipment = device.name().to_owned();
             warnings.extend(device.take_warnings().into_iter().map(|message| Warning {
@@ -395,7 +416,7 @@ impl Dwelling {
             electric_kw: self.total_p_kw,
             reactive_kvar: self.total_q_kvar,
             gas_therms_per_hour: self.total_gas_therms_per_hour,
-            equipment: self.equipment.iter().map(Device::result).collect(),
+            equipment: equipment_results,
             warnings,
         };
         self.step += 1;

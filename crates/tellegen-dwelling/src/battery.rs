@@ -8,11 +8,12 @@
 //! degradation step is a translation of `extract_cycles` of the `rainflow`
 //! package 3.3.0 (<https://github.com/iamlikeme/rainflow>, MIT, Copyright (c)
 //! 2018 Piotr Janiszewski; `licenses/rainflow-LICENSE`), which implements
-//! ASTM E1049-85. Gas generators, the
-//! curve and quadratic efficiency types and the equivalent battery model are
-//! not translated.
+//! ASTM E1049-85. Gas generators and the
+//! curve and quadratic efficiency types are not translated.
 
-use crate::equipment::{Control, Core, EndUse, EquipmentResult, OFF, ON, ON_OFF};
+use crate::equipment::{
+    Control, Core, EndUse, EquipmentResult, EquivalentBattery, OFF, ON, ON_OFF,
+};
 use crate::error::DwellingError;
 use crate::model::rc::RcModel;
 use crate::request::{BatteryEfficiency, BatterySpec, ModelOptions, TimeGrid, ZipChoice};
@@ -208,7 +209,6 @@ pub struct Battery {
     efficiency_rated: f64,
     efficiency_charge: f64,
     efficiency_inverter: f64,
-    efficiency_internal: f64,
     efficiency: f64,
     n_series: f64,
     r_internal: f64,
@@ -315,7 +315,6 @@ impl Battery {
             efficiency_rated: spec.efficiency,
             efficiency_charge: spec.efficiency_charge,
             efficiency_inverter: spec.efficiency_inverter,
-            efficiency_internal: 1.0,
             efficiency: 0.0,
             n_series,
             r_internal,
@@ -478,7 +477,27 @@ impl Battery {
 
     /// The battery as the last `update_model` left it.
     pub fn result(&self) -> EquipmentResult {
-        self.core.result()
+        EquipmentResult {
+            storage: Some(self.equivalent_battery()),
+            ..self.core.result()
+        }
+    }
+
+    /// `Battery.make_equivalent_battery_model`: the battery in the common
+    /// terms of a flexible device. The power limits account for the energy
+    /// left to the state of charge limits in one time step.
+    pub fn equivalent_battery(&self) -> EquivalentBattery {
+        let (max_discharge, max_charge) = self.power_limits();
+        EquivalentBattery {
+            energy_kwh: self.soc * self.capacity_kwh,
+            min_energy_kwh: 0.0,
+            max_energy_kwh: self.capacity_kwh,
+            max_power_kw: max_charge,
+            efficiency: self.calculate_efficiency(max_charge, true),
+            baseline_power_kw: self.discharge_rate * self.capacity_kwh,
+            max_discharge_power_kw: Some(max_discharge),
+            discharge_efficiency: Some(self.calculate_efficiency(max_discharge, true)),
+        }
     }
 
     /// Warnings raised since the last call, oldest first.
@@ -546,7 +565,7 @@ impl Battery {
 
     /// `Battery.get_setpoint_from_soc`: the AC power that reaches a state of
     /// charge by the end of the step.
-    fn setpoint_from_soc(&mut self, soc: f64) -> f64 {
+    fn setpoint_from_soc(&self, soc: f64) -> f64 {
         let power_dc = (soc - self.soc) * self.capacity_kwh / self.time_res_hours;
         let efficiency = self.calculate_efficiency(power_dc, false);
         if power_dc > 0.0 {
@@ -620,8 +639,8 @@ impl Battery {
     /// `Battery.calculate_efficiency`: inverter efficiency times the pack's,
     /// which follows from the voltage drop over its internal resistance.
     /// `electric_kw` is AC power when `is_output_power`, else DC power.
-    fn calculate_efficiency(&mut self, mut electric_kw: f64, is_output_power: bool) -> f64 {
-        self.efficiency_internal = match self.efficiency_type {
+    fn calculate_efficiency(&self, mut electric_kw: f64, is_output_power: bool) -> f64 {
+        let internal = match self.efficiency_type {
             BatteryEfficiency::Advanced => {
                 let voc = v_oc(self.soc) * self.n_series;
                 let v = if is_output_power {
@@ -645,13 +664,13 @@ impl Battery {
                 }
             }
         };
-        self.efficiency_internal * self.efficiency_inverter
+        internal * self.efficiency_inverter
     }
 
     /// `Battery.get_power_limits`: the most the battery can discharge
     /// (negative) and charge in this step, in kW AC, given its capacity and
     /// the energy left to its state of charge limits.
-    fn power_limits(&mut self) -> (f64, f64) {
+    fn power_limits(&self) -> (f64, f64) {
         let (max_discharge, max_charge) = (-self.capacity_kw, self.capacity_kw);
 
         let max_charge_dc = (self.soc_max - self.soc) * self.capacity_kwh / self.time_res_hours;
