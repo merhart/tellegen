@@ -24,8 +24,12 @@ Three ways of driving OCHRE appear below, and every file names the one it used:
   compared.
 """
 
+import contextlib
+import copy
 import datetime as dt
+import io
 import json
+import os
 import pathlib
 import sys
 
@@ -50,7 +54,9 @@ from ochre.Equipment import (
 import psychrolib
 from ochre.Models import OneNodeWaterModel, RCModel, StratifiedWaterModel, TwoNodeWaterModel
 from ochre.Models.Humidity import HumidityModel
-from ochre.utils import load_csv
+from ochre.Models.Envelope import Boundary
+from ochre.utils import default_input_path, load_csv, load_hpxml, load_schedule
+import ochre.utils.envelope as envelope_utils
 
 START = dt.datetime(2018, 1, 1)
 STEP = dt.timedelta(minutes=1)
@@ -2082,6 +2088,137 @@ def case_humidity():
     }
 
 
+SAMPLE_BUILDINGS = [
+    # (name, HPXML file, schedule file) among OCHRE's own sample inputs.
+    ("resstock_bldg0112631_up11", "bldg0112631-up11.xml", "bldg0112631_schedule.csv"),
+    ("beopt_example", "BEopt_example.xml", "BEopt_example_schedule.csv"),
+]
+SAMPLE_WEATHER = "USA_CO_Denver.Intl.AP.725650_TMY3.epw"
+# The boundary properties this comparison passes on, by OCHRE's names.
+BOUNDARY_KEYS = [
+    "Boundary Label",
+    "Area (m^2)",
+    "Exterior Zone Label",
+    "Interior Zone Label",
+    "Resistances",
+    "Capacitances",
+    "U Factor (W/m^2-K)",
+    "SHGC (-)",
+    "Shading Fraction (-)",
+    "Exterior Emissivity (-)",
+    "Interior Emissivity (-)",
+    "Exterior Solar Absorptivity (-)",
+    "Interior Solar Absorptivity (-)",
+    "Exterior Film Resistance (m^2-K/W)",
+    "Interior Film Resistance (m^2-K/W)",
+    "Tilt (deg)",
+    "Azimuth (deg)",
+    "Radiant Barrier",
+]
+
+
+def sample_building(hpxml, schedule_file, time_res, duration):
+    """OCHRE's properties, schedule and location for one of its sample buildings."""
+    folder = os.path.join(default_input_path, "Input Files")
+    house_args = dict(
+        start_time=START,
+        time_res=time_res,
+        duration=duration,
+        hpxml_file=os.path.join(folder, hpxml),
+        hpxml_schedule_file=os.path.join(folder, schedule_file),
+        weather_file=os.path.join(default_input_path, "Weather", SAMPLE_WEATHER),
+    )
+    with contextlib.redirect_stdout(io.StringIO()):
+        properties, station = load_hpxml(**house_args)
+        schedule, location = load_schedule(properties, weather_station=station, **house_args)
+    return properties, schedule, location
+
+
+def surface_values(surface):
+    return {
+        "zone_label": surface.zone_label,
+        "is_exterior": bool(surface.is_exterior),
+        "node": surface.node,
+        "area": float(surface.area),
+        "emissivity": float(surface.emissivity),
+        "absorptivity": float(surface.absorptivity),
+        "transmittance": None if surface.transmittance is None else float(surface.transmittance),
+        "res_film": float(surface.res_film),
+        "e_factor": None if surface.e_factor is None else float(surface.e_factor),
+        "radiation_frac": float(surface.radiation_frac),
+        "res_total": float(surface.res_total),
+        "radiation_res": float(surface.radiation_res),
+        "tilt": None if surface.tilt is None else float(surface.tilt),
+        "azimuths": None if surface.azimuths is None else [float(a) for a in surface.azimuths],
+        "sky_view_factor": float(surface.sky_view_factor),
+        "iterations": int(surface.iterations),
+    }
+
+
+def boundary_values(boundary, same_zones):
+    return {
+        "area": float(boundary.area),
+        "nodes": list(boundary.all_nodes),
+        "capacitors": [[node, float(c)] for node, c in boundary.capacitors.items()],
+        "resistors": [[a, b, float(r)] for (a, b), r in boundary.resistors.items()],
+        "ext_surface": surface_values(boundary.ext_surface),
+        "int_surface": None if same_zones else surface_values(boundary.int_surface),
+    }
+
+
+def case_envelope_boundaries():
+    buildings = []
+    for name, hpxml, schedule_file in SAMPLE_BUILDINGS:
+        for minutes in (1, 15):
+            time_res = dt.timedelta(minutes=minutes)
+            properties, _, location = sample_building(hpxml, schedule_file, time_res, dt.timedelta(days=1))
+            with contextlib.redirect_stdout(io.StringIO()):
+                resolved = envelope_utils.get_boundary_rc_values(
+                    copy.deepcopy(properties["boundaries"]), time_res=time_res
+                )
+            boundaries = []
+            for bd_name, bd in resolved.items():
+                same_zones = bd["Exterior Zone Label"] == bd["Interior Zone Label"]
+                # Boundary drops layers without capacitance from the list it is
+                # given, so each one is built from a copy of its own.
+                build = lambda linear: boundary_values(
+                    Boundary(bd_name, location, linearize_ext_radiation=linear, **copy.deepcopy(bd)),
+                    same_zones,
+                )
+                boundaries.append(
+                    {
+                        "name": bd_name,
+                        "properties": copy.deepcopy({key: bd[key] for key in BOUNDARY_KEYS if key in bd}),
+                        "full": build(False),
+                        "linear_exterior_radiation": build(True),
+                    }
+                )
+            buildings.append(
+                {
+                    "name": f"{name}_{minutes}min",
+                    "step_s": minutes * 60,
+                    "location": {
+                        key: float(location[key])
+                        for key in [
+                            "Average Wind Speed (m/s)",
+                            "Average Ambient Temperature (C)",
+                            "Average Ground Temperature (C)",
+                        ]
+                    },
+                    "boundaries": boundaries,
+                }
+            )
+    return {
+        "meta": meta(
+            "envelope_boundaries",
+            "public",
+            "The boundaries of OCHRE's sample buildings as RC chains with their surfaces, built by "
+            "Boundary from the properties get_boundary_rc_values resolves.",
+        ),
+        "buildings": buildings,
+    }
+
+
 def case_zip_table():
     return {
         "meta": meta(
@@ -2094,6 +2231,7 @@ def case_zip_table():
 
 
 CASES = [
+    case_envelope_boundaries,
     case_humidity,
     case_rc_models,
     case_water_tanks,

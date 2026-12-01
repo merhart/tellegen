@@ -33,7 +33,9 @@
 //! self-consumption, state of charge limits and capacity fade, the electric
 //! vehicle that charges during parking events the caller gives, the PV
 //! system behind its inverter, with its power given, and the appliances
-//! that run in events read from their schedule.
+//! that run in events read from their schedule. Of the building envelope
+//! the boundaries are translated ([`envelope`]); its zones and heat balance,
+//! and with them HVAC, are not.
 //!
 //! # For a controller
 //!
@@ -88,6 +90,7 @@
 
 pub mod battery;
 pub mod dwelling;
+pub mod envelope;
 pub mod equipment;
 pub mod error;
 pub mod ev;

@@ -47,6 +47,9 @@ Translated so far:
   the power schedule, each at its mean power, with a delay signal.
 - the humidity of a zone's air and the psychrometric functions behind it,
   for the envelope to come.
+- the envelope's boundaries: walls, roofs, floors, windows and furniture as
+  RC chains with film resistances and surface properties. The zones and the
+  envelope's heat balance are not translated yet.
 - the equivalent battery model: every device that stores energy also
   reports itself as a battery (energy, range, maximum power, efficiency,
   baseline power), so a controller can treat them alike.

@@ -27,6 +27,7 @@ Translated so far:
 | `StateSpaceModel`, `RCModel`, `OneNodeRCModel` | `model::StateSpaceModel`, `model::RcModel` |
 | `StratifiedWaterModel`, `OneNodeWaterModel`, `TwoNodeWaterModel` | `model::StratifiedWaterModel` |
 | `HumidityModel`, and the PsychroLib functions it calls | `model::HumidityModel`, `model::psychro` |
+| `Boundary`, `BoundarySurface` and their helpers in `utils/envelope.py` | `envelope::Boundary` |
 | `WaterHeater`, `ElectricResistanceWaterHeater`, `HeatPumpWaterHeater` | `WaterHeater` |
 | `Generator`, `Battery` | `Battery` |
 | `EventBasedLoad`, `ElectricVehicle` with a given `event_schedule` | `ElectricVehicle` |
@@ -399,6 +400,15 @@ air, from 20 degrees of frost to 45 degrees C, dry to saturated, at two
 pressures (2e-16 seen), and the zone humidity model along three runs that
 include saturated and completely dried air (7e-15 seen). No device uses the
 humidity model yet; it belongs to the envelope.
+
+The envelope has begun with its boundaries. Each wall, roof, floor, window
+and piece of furniture of OCHRE's two sample buildings, 27 in all, is built
+from the properties OCHRE resolves for it and compared with OCHRE's own
+boundary object: nodes, capacitances, resistances with their film
+resistances, and every property of both surfaces, at two time steps, with and
+without the linear stand-in for exterior radiation (4e-16 seen). The zones,
+infiltration, radiation and the envelope's time step are not translated yet,
+so no dwelling has a building around it.
 
 The storage view of the water heater, the vehicle and the battery is compared
 with OCHRE's equivalent battery model at every step of all those runs and in
