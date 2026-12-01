@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::envelope::EnvelopeSpec;
 use crate::equipment::{EndUse, InverterPriority};
 use crate::error::DwellingError;
+use crate::generator::GasGeneratorSpec;
 use crate::hvac::HvacSpec;
 use crate::zip::{ZipAssignment, ZipModel};
 
@@ -944,6 +945,8 @@ pub enum EquipmentSpec {
     EventBased(EventLoadSpec),
     /// Heating or cooling equipment; the dwelling needs an `envelope`.
     Hvac(HvacSpec),
+    /// A gas generator or fuel cell.
+    GasGenerator(GasGeneratorSpec),
 }
 
 impl EquipmentSpec {
@@ -959,6 +962,7 @@ impl EquipmentSpec {
             EquipmentSpec::Pv(spec) => &spec.name,
             EquipmentSpec::EventBased(spec) => &spec.name,
             EquipmentSpec::Hvac(spec) => spec.device.name(),
+            EquipmentSpec::GasGenerator(spec) => &spec.name,
         }
     }
 }

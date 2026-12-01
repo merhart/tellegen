@@ -16,6 +16,8 @@ pub struct Metrics {
     pub peak_import_kw: f64,
     /// Highest power fed into the grid in a time step, in kW.
     pub peak_export_kw: f64,
+    /// Gas the dwelling burned, in therms. It has no price in `cost`.
+    pub gas_therms: f64,
     /// Energy the PV systems generated, in kWh.
     pub pv_generation_kwh: f64,
     /// Share of the PV generation used on site: generation less export, over
@@ -95,6 +97,7 @@ impl Tally {
         m.cost += (import_kw * import_price - export_kw * export_price) * hours;
         m.peak_import_kw = m.peak_import_kw.max(import_kw);
         m.peak_export_kw = m.peak_export_kw.max(export_kw);
+        m.gas_therms += result.gas_therms_per_hour * hours;
         m.pv_generation_kwh += -result.end_use_electric_kw(EndUse::Pv) * hours;
         m.battery_throughput_kwh += result
             .equipment

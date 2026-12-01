@@ -98,6 +98,16 @@ OCHRE dependency; it is in `requirements.lock` for this purpose only.
   sub-models, and `WaterHeater` adds the tank's heat loss to its gains after.
   The zone gets the gains without the tank's loss; "Water Heating Total
   Sensible Heat Gain (W)" reports them with it.
+- **A gas generator has no schedule.** `Generator.update_internal_control`
+  reads "Gas Generator Electric Power (kW)" and the two limit columns from the
+  schedule, but `Generator` lists only `net_power` as a schedule input, so the
+  columns are dropped before they reach it. Without self-consumption and
+  without a "P Setpoint" signal a generator stays off. `gas_generators.json`,
+  run `power_schedule_is_not_read`, records it. (`Battery` lists its columns.)
+- **The quadratic efficiency of a generator is at most 0.001.**
+  `Generator.calculate_efficiency` ends the "quadratic" type with
+  `min(eff, 0.001)  # must be positive`. A generator of 6 kW then burns 205
+  therms an hour, the heat of 6 MW. Run `quadratic_efficiency` records it.
 - **A tankless water heater gives hot water while it is off.**
   `TanklessWaterHeater` stands on `IdealWaterModel`, a node of 1000 L that it
   sets to the setpoint at every step. With the heater off by a load fraction
@@ -170,6 +180,11 @@ agree within 1e-10 and heat flows within 1e-8. The largest differences seen
 are 7e-12 and 3e-11. Where OCHRE stops a run with an error, the reference
 records the step, and the test requires an error from the crate at that step
 and agreement up to it.
+
+The gas generators and fuel cells are compared in `tests/ochre_generator.rs`
+and, in a dwelling through two outages, in `tests/ochre_dwelling.rs`: power,
+gas, setpoint, efficiency and losses within 1e-13; the largest difference
+seen is 2e-16.
 
 The batteries are compared in `tests/ochre_battery.rs` and, inside a dwelling
 with grid outages, in `tests/ochre_dwelling.rs`. Every quantity must agree

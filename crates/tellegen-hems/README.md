@@ -86,6 +86,7 @@ action's JSON, given to `run_json`, which returns the comparison as JSON.
 | `import_kwh`, `export_kwh` | energy across the meter |
 | `cost` | import at its price less export at its price |
 | `peak_import_kw`, `peak_export_kw` | highest power in a time step |
+| `gas_therms` | gas burned by generators, furnaces, boilers and water heaters; it has no price in `cost` |
 | `pv_generation_kwh` | what the PV systems generated |
 | `self_consumption` | share of the PV generation used on site |
 | `self_sufficiency` | share of the consumption met on site |

@@ -387,7 +387,8 @@ fn a_dwelling_with_a_water_heater_matches_ochre() {
                 | Device::ElectricVehicle(_)
                 | Device::Pv(_)
                 | Device::EventBased(_)
-                | Device::Hvac(_) => unreachable!("this dwelling has none of these"),
+                | Device::Hvac(_)
+                | Device::Generator(_) => unreachable!("this dwelling has none of these"),
                 Device::Scheduled(load) => {
                     let rows = &reference["outputs"]["loads"][load.name()];
                     let expected = rows["electric_kw"][step].as_f64().expect("power");
@@ -794,4 +795,89 @@ fn a_gas_water_heater_with_a_pilot_burns_on_through_an_outage() {
     let (gas, electric) = gas_burned_without_grid(0.75);
     assert_eq!(gas, 0.0);
     assert_eq!(electric, 0.0);
+}
+
+#[test]
+fn a_dwelling_with_a_gas_generator_matches_ochre_through_outages() {
+    let reference = parse(include_str!("data/ochre/dwelling_harness_generator.json"));
+    let steps =
+        usize::try_from(reference["time"]["steps"].as_u64().expect("steps")).expect("usize");
+    let spec = DwellingSpec {
+        envelope: None,
+        name: "harness".to_owned(),
+        time: TimeGrid::new(60, steps),
+        equipment: vec![
+            EquipmentSpec::Scheduled(ScheduledLoadSpec::new("MELs", EndUse::Other)),
+            EquipmentSpec::Scheduled(ScheduledLoadSpec::new("Indoor Lighting", EndUse::Lighting)),
+            EquipmentSpec::GasGenerator(common::generator_spec(&reference["generator"])),
+        ],
+        options: ModelOptions::default(),
+    };
+    let mut schedule = ScheduleTable::new();
+    for (column, values) in reference["schedule"].as_object().expect("a schedule") {
+        schedule.insert(column.clone(), numbers(values));
+    }
+    let mut dwelling = Dwelling::new(&spec, &schedule).expect("a dwelling");
+    let order: Vec<&str> = dwelling.equipment().iter().map(Device::name).collect();
+    assert_eq!(order, strings(&reference["equipment_order"]));
+
+    let house = &reference["outputs"]["dwelling"];
+    let generator = &reference["outputs"]["generator"];
+    let column = |table: &Value, key: &str| numbers(&table[key]);
+    let total_p = column(house, "Total Electric Power (kW)");
+    let total_q = column(house, "Total Reactive Power (kVAR)");
+    let total_gas = column(house, "Total Gas Power (therms/hour)");
+    let generator_p = column(generator, "electric_kw");
+    let generator_gas = column(generator, "gas_therms_per_hour");
+    let generator_mode = strings(&generator["mode"]);
+    let mut deviation = Deviation::default();
+    let (mut carried, mut dark) = (0, 0);
+    for step in 0..steps {
+        let step_inputs = inputs(&reference, step);
+        let result = dwelling.step(&step_inputs).expect("a step");
+        deviation.check(result.electric_kw, total_p[step], "total power", step);
+        deviation.check(
+            result.reactive_kvar,
+            total_q[step],
+            "total reactive power",
+            step,
+        );
+        deviation.check(
+            result.gas_therms_per_hour,
+            total_gas[step],
+            "total gas",
+            step,
+        );
+        let device = result.equipment.last().expect("the generator");
+        assert_eq!(device.end_use, EndUse::GasGenerator);
+        assert_eq!(
+            device.mode, generator_mode[step],
+            "generator mode at step {step}"
+        );
+        deviation.check(
+            device.electric_kw,
+            generator_p[step],
+            "generator power",
+            step,
+        );
+        deviation.check(
+            device.gas_therms_per_hour,
+            generator_gas[step],
+            "generator gas",
+            step,
+        );
+        if step_inputs.voltage_pu == Some(0.0) {
+            if device.electric_kw < 0.0 {
+                carried += 1;
+            } else {
+                dark += 1;
+            }
+        }
+    }
+    // Both ways through an outage are compared.
+    assert!(
+        carried > 20 && dark > 10,
+        "{carried} steps carried, {dark} dark"
+    );
+    deviation.report("dwelling with a gas generator");
 }

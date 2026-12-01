@@ -18,6 +18,7 @@ use crate::equipment::{Control, EndUse, EquipmentResult};
 use crate::error::DwellingError;
 use crate::ev::ElectricVehicle;
 use crate::event_load::EventLoad;
+use crate::generator::GasGenerator;
 use crate::hvac::Hvac;
 use crate::pv::Pv;
 use crate::request::{DwellingSpec, EquipmentSpec, ModelOptions, TimeGrid, VoltageInput};
@@ -38,6 +39,7 @@ pub enum Device {
     Pv(Box<Pv>),
     EventBased(Box<EventLoad>),
     Hvac(Box<Hvac>),
+    Generator(Box<GasGenerator>),
 }
 
 impl Device {
@@ -76,6 +78,8 @@ impl Device {
             }
             EquipmentSpec::EventBased(spec) => EventLoad::new(spec, time, schedule, options)
                 .map(|load| Device::EventBased(Box::new(load))),
+            EquipmentSpec::GasGenerator(spec) => GasGenerator::new(spec, time, options)
+                .map(|generator| Device::Generator(Box::new(generator))),
             EquipmentSpec::Hvac(spec) => {
                 let envelope = envelope.ok_or_else(|| {
                     DwellingError::InvalidRequest(format!(
@@ -98,6 +102,7 @@ impl Device {
             Device::Pv(d) => d.name(),
             Device::EventBased(d) => d.name(),
             Device::Hvac(d) => d.name(),
+            Device::Generator(d) => d.name(),
         }
     }
 
@@ -110,6 +115,7 @@ impl Device {
             Device::Pv(_) => EndUse::Pv,
             Device::EventBased(_) => EndUse::Other,
             Device::Hvac(d) => d.end_use(),
+            Device::Generator(_) => EndUse::GasGenerator,
         }
     }
 
@@ -121,7 +127,8 @@ impl Device {
             | Device::ElectricVehicle(_)
             | Device::Pv(_)
             | Device::EventBased(_)
-            | Device::Hvac(_) => true,
+            | Device::Hvac(_)
+            | Device::Generator(_) => true,
         }
     }
 
@@ -130,6 +137,7 @@ impl Device {
             Device::Scheduled(d) => d.is_gas(),
             Device::WaterHeater(d) => d.is_gas(),
             Device::Hvac(d) => d.is_gas(),
+            Device::Generator(_) => true,
             Device::Battery(_)
             | Device::ElectricVehicle(_)
             | Device::Pv(_)
@@ -147,6 +155,7 @@ impl Device {
             Device::Pv(d) => d.result(),
             Device::EventBased(d) => d.result(),
             Device::Hvac(d) => d.result(),
+            Device::Generator(d) => d.result(),
         }
     }
 
@@ -163,6 +172,7 @@ impl Device {
             Device::Pv(d) => d.update_inputs(),
             Device::EventBased(d) => d.update_inputs(),
             Device::Hvac(d) => d.update_inputs(),
+            Device::Generator(d) => d.update_inputs(None),
         }
     }
 
@@ -177,7 +187,9 @@ impl Device {
                 }
                 Ok(())
             }
-            Device::Scheduled(_) | Device::Pv(_) | Device::EventBased(_) => Ok(()),
+            Device::Scheduled(_) | Device::Pv(_) | Device::EventBased(_) | Device::Generator(_) => {
+                Ok(())
+            }
             Device::WaterHeater(d) => d.update_results(),
             Device::Battery(d) => {
                 d.update_results();
@@ -218,6 +230,7 @@ impl Device {
             Device::Battery(d) => return d.update_model(voltage, control),
             Device::ElectricVehicle(d) => return d.update_model(voltage, control),
             Device::Pv(d) => return d.update_model(voltage, control),
+            Device::Generator(d) => return d.update_model(voltage, control),
             Device::Hvac(d) => {
                 let envelope = envelope.ok_or_else(|| {
                     DwellingError::State(format!("`{}` has no envelope", d.name()))
@@ -240,6 +253,7 @@ impl Device {
             Device::Pv(d) => d.take_warnings(),
             Device::EventBased(d) => d.take_warnings(),
             Device::Hvac(d) => d.take_warnings(),
+            Device::Generator(d) => d.take_warnings(),
         }
     }
 }
@@ -379,10 +393,10 @@ impl Dwelling {
             .map(|e| Device::new(e, &spec.time, schedule, &spec.options, envelope.as_ref()))
             .collect::<Result<Vec<_>, _>>()?;
         // Heating and cooling with ideal capacity updates after the other
-        // devices, and a battery, which follows the dwelling's power, after
-        // everything else; the order is otherwise as given.
+        // devices, and batteries and generators, which follow the dwelling's
+        // power, after everything else; the order is otherwise as given.
         equipment.sort_by_key(|device| match device {
-            Device::Battery(_) => 2,
+            Device::Battery(_) | Device::Generator(_) => 2,
             Device::Hvac(hvac) if hvac.use_ideal_capacity() => 1,
             _ => 0,
         });
@@ -529,6 +543,9 @@ impl Dwelling {
                 // `Dwelling.start_sub_update`: the power of the devices
                 // updated so far, and that of the PV systems among them.
                 battery.set_dwelling_power(self.total_p_kw, pv_power_kw);
+            }
+            if let Device::Generator(generator) = device {
+                generator.set_dwelling_power(self.total_p_kw);
             }
             device.update_model(*voltage, signals.get(device.name()), self.envelope.as_mut())?;
             let result = device.result();

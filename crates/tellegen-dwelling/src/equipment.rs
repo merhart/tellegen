@@ -25,6 +25,7 @@ pub enum EndUse {
     HvacHeating,
     /// OCHRE's "HVAC Cooling".
     HvacCooling,
+    GasGenerator,
     Other,
 }
 
@@ -39,6 +40,7 @@ impl EndUse {
             EndUse::Lighting => "Lighting",
             EndUse::HvacHeating => "HVAC Heating",
             EndUse::HvacCooling => "HVAC Cooling",
+            EndUse::GasGenerator => "Gas Generator",
             EndUse::Other => "Other",
         }
     }

@@ -33,14 +33,14 @@ Translated so far:
 | `HVAC` and its classes: furnaces, boilers, baseboards, air conditioners, heat pumps | `Hvac` |
 | `WaterHeater`, `ElectricResistanceWaterHeater`, `HeatPumpWaterHeater`, `GasWaterHeater`, `TanklessWaterHeater`, `GasTanklessWaterHeater` | `WaterHeater` |
 | `Generator`, `Battery` | `Battery` |
+| `Generator`, `GasGenerator`, `GasFuelCell` | `GasGenerator` |
 | `EventBasedLoad`, `ElectricVehicle` with a given `event_schedule` | `ElectricVehicle` |
 | `PV` with a given power schedule | `Pv` |
 | `EventBasedLoad` with runs from the schedule | `EventLoad` |
 
 OCHRE samples a vehicle's parking events from charging data; here the caller
-gives them, and that sampling is not translated. Gas generators and fuel
-cells are not translated yet. Neither is duty cycle control of a water heater
-or of heating and cooling equipment from outside.
+gives them, and that sampling is not translated. Neither is duty cycle
+control of a water heater or of heating and cooling equipment from outside.
 
 A dwelling may have an `envelope`. Then it computes its indoor temperature
 and humidity, its devices give their heat to the living space, the water
@@ -127,6 +127,17 @@ A tankless water heater (`"kind": "tankless_water_heater"`) has a `name`, a
 setpoint and a capacity of 20 kW unless given; with `gas_parasitic_power_w`
 it burns gas and draws that electric power at all times. Read what the
 comparison found about OCHRE's tankless heater before controlling one.
+
+A gas generator (`"kind": "gas_generator"`) needs no field either: 6 kW at an
+efficiency of 0.95, rising by 0.1 kW per minute, as OCHRE's parameter file
+has it. It generates only: in `self_consumption_mode` what brings the
+dwelling's net power within its import and export limits, otherwise what a
+`p_setpoint_kw` signal asks for, and it burns gas for it. With the name "Gas
+Fuel Cell" and `"efficiency_type": {"curve": [[0, 0], [0.5, 1], [1, 1]]}` it
+is OCHRE's fuel cell. It accepts the signals `p_setpoint_kw`,
+`self_consumption_mode`, `max_import_limit_kw` and `max_export_limit_kw`. In
+a dwelling it updates last, with the batteries, and carries the house through
+an outage where its capacity and ramp rate allow.
 
 A battery needs no field at all; every one has the default of OCHRE's battery
 parameter file (10 kWh, 5 kW, state of charge between 0.15 and 0.95):
@@ -403,6 +414,15 @@ setpoint, nothing is reported as unmet, and the heat is never paid back: in
 delivered with the burner off. A draw that asks for more than 1 kW above the
 heater's capacity stops the run with "Error in calculating heat loss". So
 does a setpoint raised during a draw.
+
+Seven generator and fuel cell runs agree within 1e-13 (2e-16 seen), and a
+dwelling with a generator agrees through two outages, in which it carries the
+house at 86 steps and cannot at 24. Two things show in OCHRE's generator, and
+the crate does the same. Its code reads a power schedule and limits from the
+schedule, but the only schedule input it accepts is the net power, so a
+generator without self-consumption and without a signal never runs. And its
+"quadratic" efficiency type caps the efficiency at 0.001 where it means to
+keep it above, so such a generator burns a thousand times the gas.
 
 A dwelling with a water heater and two scheduled loads is compared the same
 way, the heater's reaction to a dead grid included. Ten heat pump water

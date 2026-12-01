@@ -8,8 +8,9 @@ use tellegen_dwelling::envelope::{
     OccupancySpec, ZoneName, ZoneSpec,
 };
 use tellegen_dwelling::{
-    BackupSpec, ElectricResistanceWaterHeaterSpec, GasWaterHeaterSpec, HeatPumpWaterHeaterSpec,
-    HvacKind, HvacSpec, ScheduleTable, TanklessWaterHeaterSpec, TwoSpeedControl, WaterTankSpec,
+    BackupSpec, ElectricResistanceWaterHeaterSpec, GasGeneratorSpec, GasWaterHeaterSpec,
+    GeneratorEfficiency, HeatPumpWaterHeaterSpec, HvacKind, HvacSpec, ScheduleTable,
+    TanklessWaterHeaterSpec, TwoSpeedControl, WaterTankSpec,
 };
 use tellegen_dwelling::{Control, ZipChoice, ZipModel};
 
@@ -628,5 +629,45 @@ pub fn hvac_spec(hvac: &Value) -> HvacSpec {
         backup,
         // The row of OCHRE's ZIP table for the device, as OCHRE's dwelling takes it.
         zip: tellegen_dwelling::ZipChoice::Table,
+    }
+}
+
+/// A gas generator as `generator_description` in `make_reference.py`
+/// records it.
+pub fn generator_spec(generator: &Value) -> GasGeneratorSpec {
+    let number = |key: &str| generator[key].as_f64();
+    let efficiency_type = match generator["efficiency_type"].as_str().expect("a type") {
+        "constant" => GeneratorEfficiency::Constant,
+        "quadratic" => GeneratorEfficiency::Quadratic,
+        "curve" => GeneratorEfficiency::Curve(
+            generator["efficiency_curve"]
+                .as_array()
+                .expect("a curve")
+                .iter()
+                .map(|point| {
+                    let point = numbers(point);
+                    (point[0], point[1])
+                })
+                .collect(),
+        ),
+        other => panic!("unknown efficiency type {other}"),
+    };
+    // OCHRE's ZIP table has no row for a generator.
+    assert_eq!(generator["zip"], false);
+    GasGeneratorSpec {
+        name: generator["name"].as_str().expect("a name").to_owned(),
+        capacity_kw: number("capacity_kw").expect("a capacity"),
+        capacity_min_kw: number("capacity_min_kw"),
+        ramp_rate_kw_per_min: number("ramp_rate_kw_per_min"),
+        efficiency: number("efficiency").expect("an efficiency"),
+        efficiency_type,
+        self_consumption_mode: generator["self_consumption_mode"]
+            .as_bool()
+            .expect("a flag"),
+        import_limit_kw: number("import_limit_kw").expect("a limit"),
+        export_limit_kw: number("export_limit_kw").expect("a limit"),
+        zip: tellegen_dwelling::ZipChoice::Table,
+        min_on_s: 0,
+        min_off_s: 0,
     }
 }

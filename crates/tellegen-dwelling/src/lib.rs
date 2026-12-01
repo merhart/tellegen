@@ -30,7 +30,7 @@
 //! and the envelope are built from, the stratified water tank
 //! ([`model::StratifiedWaterModel`]), the electric resistance, heat pump,
 //! gas and tankless water heaters with their thermostat and ideal-capacity
-//! control, the battery with
+//! control, the gas generator and fuel cell, the battery with
 //! self-consumption, state of charge limits and capacity fade, the electric
 //! vehicle that charges during parking events the caller gives, the PV
 //! system behind its inverter, with its power given, and the appliances
@@ -98,6 +98,7 @@ pub mod equipment;
 pub mod error;
 pub mod ev;
 pub mod event_load;
+pub mod generator;
 pub mod hvac;
 pub mod model;
 pub mod pv;
@@ -113,6 +114,7 @@ pub use equipment::{Control, EndUse, EquipmentResult, EquivalentBattery, Inverte
 pub use error::DwellingError;
 pub use ev::ElectricVehicle;
 pub use event_load::EventLoad;
+pub use generator::{GasGenerator, GasGeneratorSpec, GeneratorEfficiency};
 pub use hvac::{BackupSpec, Hvac, HvacKind, HvacSpec, TwoSpeedControl};
 pub use pv::Pv;
 pub use request::{

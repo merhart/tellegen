@@ -32,6 +32,7 @@ import json
 import os
 import pathlib
 import sys
+import tempfile
 
 import mpmath
 import numpy as np
@@ -60,6 +61,7 @@ from ochre.utils import default_input_path, load_csv, load_hpxml, load_schedule
 import ochre.utils.envelope as envelope_utils
 import ochre.utils.equipment as equipment_utils
 from ochre.Equipment import EQUIPMENT_BY_NAME
+from ochre.Equipment.Generator import GasFuelCell, GasGenerator
 from ochre.Equipment.HVAC import HVAC, DynamicHVAC
 from ochre.Equipment.WaterHeater import (
     GasTanklessWaterHeater,
@@ -1083,6 +1085,179 @@ def case_gas_water_heaters():
     }
 
 
+def generator_run(
+    name, cls, seed, step_s, steps, description, schedule=None, net_power=None,
+    control_keys=None, dead_grid=None, **kwargs,
+):
+    """Step one OCHRE gas generator or fuel cell.
+
+    `schedule` holds its schedule columns; `net_power` is given at every step
+    as a schedule input, as a dwelling gives it.
+    """
+    rng = np.random.default_rng(seed + 2000)
+    time_res = dt.timedelta(seconds=step_s)
+    index = pd.date_range(START, periods=steps, freq=time_res)
+    control = control_series(rng, steps, control_keys) if control_keys else None
+    if control:
+        for signal in control:
+            if signal and "Self Consumption Mode" in signal:
+                signal["Self Consumption Mode"] = bool(signal["Self Consumption Mode"] > 0.5)
+    eq = cls(
+        start_time=START,
+        time_res=time_res,
+        duration=time_res * steps,
+        schedule=pd.DataFrame(schedule, index=index) if schedule else None,
+        verbosity=9,
+        save_results=False,
+        **ZIP.get(cls.name, {}),
+        **kwargs,
+    )
+    built = generator_description(eq)
+    warned = []
+    eq.warn = lambda *msg: warned.append(msg)
+    rows = []
+    for i in range(steps):
+        inputs = {} if net_power is None else {"net_power": net_power[i]}
+        signal = dict(control[i]) if control and control[i] is not None else None
+        if dead_grid is None:
+            eq.update(control_signal=signal, schedule_inputs=inputs)
+        else:
+            eq.update_inputs(inputs)
+            eq.current_schedule["Voltage (-)"] = 0.0 if i in dead_grid else 1.0
+            eq.update_model(signal)
+            eq.update_results()
+        rows.append(generator_row(eq))
+    return {
+        "name": name,
+        "description": description,
+        "drive": "public" if dead_grid is None else "injected_voltage",
+        "step_s": step_s,
+        "generator": built,
+        "schedule": schedule,
+        "net_power": net_power,
+        "control": control,
+        "dead_grid_steps": sorted(dead_grid) if dead_grid is not None else None,
+        "warnings": len(warned),
+        "outputs": columns(rows),
+    }
+
+
+def generator_row(eq):
+    """One generator after `update_model`."""
+    return {
+        **equipment_row(eq),
+        "power_setpoint": float(eq.power_setpoint),
+        "efficiency": float(eq.efficiency),
+        "power_input": float(eq.power_input),
+        "sensible_gain": float(eq.sensible_gain),
+    }
+
+
+def generator_description(eq):
+    """One OCHRE generator as the crate describes it."""
+    return {
+        "name": type(eq).name,
+        "capacity_kw": float(eq.capacity),
+        "capacity_min_kw": None if eq.capacity_min is None else float(eq.capacity_min),
+        "ramp_rate_kw_per_min": None if eq.ramp_rate is None else float(eq.ramp_rate),
+        "efficiency": float(eq.efficiency_rated),
+        "efficiency_type": eq.efficiency_type,
+        "efficiency_curve": None if eq.efficiency_curve is None else [
+            [float(x), float(y)] for x, y in zip(eq.efficiency_curve.x, eq.efficiency_curve.y)
+        ],
+        "self_consumption_mode": bool(eq.self_consumption_mode),
+        "import_limit_kw": float(eq.import_limit),
+        "export_limit_kw": float(eq.export_limit),
+        "zip": bool(eq.zip_data is not None),
+    }
+
+
+def case_gas_generators():
+    rng = np.random.default_rng(90)
+    power = "Gas Generator Electric Power (kW)"
+
+    def net(steps, low, high):
+        """A dwelling's net power in kW: a slow wave with noise."""
+        wave = (low + high) / 2 + (high - low) / 2 * np.sin(np.arange(steps) / 17.0)
+        return np.round(wave + rng.normal(0, 0.4, steps), 4).tolist()
+
+    # A parameter file with a minimum operating power and without a ramp rate,
+    # neither of which OCHRE takes as a keyword.
+    folder = pathlib.Path(tempfile.mkdtemp())
+    parameters = folder / "generator.csv"
+    parameters.write_text(
+        "Description,Name,Value,Units\n"
+        "Max power,capacity,5,kW\n"
+        "Efficiency,efficiency,0.4,fraction\n"
+        "Min power,capacity_min,0.8,kW\n"
+        "Import limit,import_limit,0.5,kW\n"
+        "Export limit,export_limit,0,kW\n"
+    )
+    limits = lambda steps: {
+        "Gas Generator Max Import Limit (kW)": np.repeat(np.round(rng.uniform(0, 2, steps // 30 + 1), 2), 30)[:steps].tolist(),
+        "Gas Generator Max Export Limit (kW)": np.repeat(np.round(rng.uniform(0, 1, steps // 30 + 1), 2), 30)[:steps].tolist(),
+    }
+    return {
+        "meta": meta(
+            "gas_generators",
+            "public",
+            "OCHRE's GasGenerator and GasFuelCell: scheduled power and self-consumption of a net power "
+            "given at every step, with ramp rate, limits, the three efficiency types and control "
+            "signals. Runs with a dead grid write the voltage into the device's schedule.",
+        ),
+        "runs": [
+            generator_run(
+                "power_schedule_is_not_read", GasGenerator, 1, 60, 60,
+                "A power schedule and limits in the schedule: OCHRE passes a generator only net_power, "
+                "so it stays off.",
+                schedule={power: power_blocks(rng, 60, -7.0, -1.0).tolist(), **limits(60)},
+            ),
+            generator_run(
+                "setpoint_default", GasGenerator, 7, 60, 240,
+                "The default generator under power setpoints: it cannot consume, and its generation "
+                "rises by 0.1 kW per minute at most.",
+                control_keys={"P Setpoint": (-7.0, 2.0)},
+            ),
+            generator_run(
+                "self_consumption", GasGenerator, 2, 60, 300,
+                "Self-consumption of a dwelling's net power, with import and export limits.",
+                net_power=net(300, -1.0, 6.0), self_consumption_mode=True,
+                capacity=4.0, efficiency=0.32, ramp_rate=1.5, import_limit=1.0, export_limit=0.3,
+            ),
+            generator_run(
+                "fuel_cell_controlled", GasFuelCell, 3, 300, 200,
+                "A fuel cell with its efficiency curve, under control signals.",
+                net_power=net(200, 0.0, 5.0), capacity=5.0, efficiency=0.55, ramp_rate=0.4,
+                control_keys={
+                    "P Setpoint": (-6.0, 1.0),
+                    "Self Consumption Mode": (0.0, 1.0),
+                    "Max Import Limit": (0.0, 2.0),
+                    "Max Export Limit": (0.0, 1.0),
+                },
+            ),
+            generator_run(
+                "quadratic_efficiency", GasGenerator, 4, 60, 120,
+                "The quadratic efficiency type, which OCHRE caps at 0.001.",
+                net_power=net(120, 0.0, 6.0), self_consumption_mode=True, efficiency_type="quadratic",
+                efficiency=0.35, ramp_rate=3.0,
+            ),
+            generator_run(
+                "minimum_power_and_scheduled_limits", GasGenerator, 5, 60, 240,
+                "A minimum operating power, no ramp rate, and import and export limits by control signal.",
+                net_power=net(240, -0.5, 4.0), self_consumption_mode=True,
+                parameter_file=str(parameters),
+                control_keys={"Max Import Limit": (0.0, 2.0), "Max Export Limit": (0.0, 1.0)},
+            ),
+            generator_run(
+                "dead_grid", GasGenerator, 6, 60, 200,
+                "A voltage of zero in the generator's schedule switches it off.",
+                net_power=net(200, 0.5, 4.0), self_consumption_mode=True, efficiency=0.3, ramp_rate=2.0,
+                dead_grid=set(range(40, 70)) | set(range(120, 135)),
+            ),
+        ],
+    }
+
+
 def case_tankless_water_heaters():
     # OCHRE's water model asks for a tank volume before the ideal model replaces it.
     base = {"Setpoint Temperature (C)": 51.67, "Tank Volume (L)": 10.0}
@@ -1951,6 +2126,75 @@ def case_dwelling_harness_battery():
             "battery": columns(battery_rows),
             "ebm": columns(ebm_rows),
         },
+    }
+
+
+def case_dwelling_harness_generator():
+    steps = 240
+    name = "harness"
+    rng = np.random.default_rng(67)
+    schedule = {}
+    for column, high in [("MELs (kW)", 1.5), ("Indoor Lighting (kW)", 0.5)]:
+        values = np.repeat(np.round(rng.uniform(0.0, high, steps // 4 + 1), 4), 4)[:steps]
+        values[rng.uniform(size=steps) < 0.1] = 0.0
+        schedule[column] = values.tolist()
+
+    # Two outages. The generator carries the house where the load is within
+    # its capacity and its ramp rate.
+    voltage = [1.0] * steps
+    for i in list(range(30, 90)) + list(range(150, 200)):
+        voltage[i] = 0.0
+    voltage = [None if v and rng.uniform() < 0.1 else v for v in voltage]
+    signals = control_series(rng, steps, {"P Setpoint": (-2.0, 0.5), "Max Export Limit": (0.0, 0.5)})
+    control = []
+    for i, signal in enumerate(signals):
+        # Leave the generator to itself during the outages and most of the time.
+        if signal and voltage[i] != 0.0 and rng.uniform() < 0.3:
+            control.append({"Gas Generator": signal})
+        else:
+            control.append(None if rng.uniform() < 0.5 else {})
+
+    index = pd.date_range(START, periods=steps, freq=STEP)
+    common = dict(
+        main_sim_name=name,
+        start_time=START,
+        time_res=STEP,
+        duration=STEP * steps,
+        schedule=pd.DataFrame(schedule, index=index),
+        verbosity=9,
+        save_results=False,
+    )
+    equipment = [
+        ScheduledLoad(name="MELs", **common, **ZIP["MELs"]),
+        LightingLoad(name="Indoor Lighting", **common),
+        # A dwelling moves its generator to the end of the update order.
+        GasGenerator(**common, self_consumption_mode=True, capacity=1.6, efficiency=0.3, ramp_rate=0.8),
+    ]
+    dwelling = harness_dwelling(name, steps, STEP, equipment)
+    generator = equipment[2]
+    description = generator_description(generator)
+    rows, generator_rows = [], []
+    for i in range(steps):
+        inputs = {} if voltage[i] is None else {"Voltage (-)": voltage[i]}
+        signal = None if control[i] is None else {k: dict(v) for k, v in control[i].items()}
+        results = dwelling.update(control_signal=signal, schedule_inputs=inputs)
+        rows.append({k: plain(v) for k, v in results.items() if k != "Time"})
+        generator_rows.append(generator_row(generator))
+    return {
+        "meta": meta(
+            "dwelling_harness_generator",
+            "dwelling_harness",
+            "OCHRE's Dwelling update methods over two scheduled loads and a gas generator in "
+            "self-consumption, through two outages in which it carries the house at some steps and "
+            "not at others.",
+        ),
+        "time": {"step_s": 60, "steps": steps},
+        "equipment_order": [eq.name for eq in equipment],
+        "generator": description,
+        "schedule": schedule,
+        "voltage": voltage,
+        "control": control,
+        "outputs": {"dwelling": columns(rows), "generator": columns(generator_rows)},
     }
 
 
@@ -3063,6 +3307,7 @@ def case_zip_table():
 
 CASES = [
     case_coil,
+    case_gas_generators,
     case_tankless_water_heaters,
     case_gas_water_heaters,
     case_dwelling,
@@ -3088,6 +3333,7 @@ CASES = [
     case_dwelling_harness,
     case_dwelling_harness_water_heater,
     case_dwelling_harness_battery,
+    case_dwelling_harness_generator,
     case_dwelling_harness_pv_battery,
 ]
 
