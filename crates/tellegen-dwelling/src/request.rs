@@ -94,7 +94,8 @@ pub struct ScheduledLoadSpec {
     /// The equipment name, which selects the schedule columns and the ZIP
     /// table row.
     pub name: String,
-    /// `lighting` for OCHRE's `LightingLoad`, `other` for `ScheduledLoad`.
+    /// `lighting` for OCHRE's `LightingLoad`, `ev` for `ScheduledEV`, `other`
+    /// for `ScheduledLoad`.
     #[serde(default = "default_scheduled_end_use")]
     pub end_use: EndUse,
     #[serde(default)]

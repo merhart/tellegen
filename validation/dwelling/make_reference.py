@@ -40,6 +40,7 @@ from ochre.Equipment import (
     Battery,
     ElectricResistanceWaterHeater,
     LightingLoad,
+    ScheduledEV,
     ScheduledLoad,
 )
 from ochre.Models import OneNodeWaterModel, RCModel, StratifiedWaterModel, TwoNodeWaterModel
@@ -271,6 +272,32 @@ def case_scheduled_control():
         ),
         "time": {"step_s": 60, "steps": steps},
         "equipment": {"class": "ScheduledLoad", "name": "Pool Heater", "zip": ZIP["Pool Heater"]},
+        "schedule": schedule,
+        "control": control,
+        "outputs": run_equipment(eq, steps, control=control),
+    }
+
+
+def case_scheduled_ev():
+    steps = 120
+    rng = np.random.default_rng(71)
+    # Two charging sessions at 7.2 kW with a taper, as a charging profile gives them.
+    power = np.zeros(steps)
+    power[10:45] = 7.2
+    power[45:50] = np.round(np.linspace(6.0, 0.5, 5), 3)
+    power[80:110] = np.round(rng.uniform(3.0, 7.2), 3)
+    schedule = {"Scheduled EV (kW)": power.tolist()}
+    control = control_series(rng, steps, {"Load Fraction": (0.0, 1.0), "P Setpoint": (0.0, 11.0)})
+    eq = make_load(ScheduledEV, "Scheduled EV", schedule, steps)
+    assert eq.end_use == "EV"
+    return {
+        "meta": meta(
+            "scheduled_ev",
+            "public",
+            "An electric vehicle as a scheduled charging profile, with external control.",
+        ),
+        "time": {"step_s": 60, "steps": steps},
+        "equipment": {"class": "ScheduledEV", "name": "Scheduled EV", "zip": None},
         "schedule": schedule,
         "control": control,
         "outputs": run_equipment(eq, steps, control=control),
@@ -1335,6 +1362,7 @@ CASES = [
     case_scheduled_injected_voltage,
     case_lighting_min_times,
     case_scheduled_control,
+    case_scheduled_ev,
     case_dwelling_harness,
     case_dwelling_harness_water_heater,
     case_dwelling_harness_battery,

@@ -15,8 +15,8 @@ Translated so far:
 
 - the equipment base: modes, minimum on and off times, the ZIP voltage model
   and OCHRE's ZIP table;
-- scheduled loads and lighting, with external control (load fraction, power
-  and gas setpoints);
+- scheduled loads, lighting and an electric vehicle as a charging profile,
+  with external control (load fraction, power and gas setpoints);
 - the dwelling update: totals, end-use sums, control by end use or by device,
   and the handling of a dead grid.
 
@@ -32,7 +32,8 @@ Translated so far:
   power, and capacity fade with rainflow cycle counting. In a dwelling it
   carries the house through a grid outage while it can.
 
-Not translated yet: event-based loads, electric vehicles, heat pump and gas
+Not translated yet: event-based loads, the event-based electric vehicle with
+its own state of charge, heat pump and gas
 water heaters, duty cycle control, PV, gas generators, the envelope and HVAC.
 
 ```rust

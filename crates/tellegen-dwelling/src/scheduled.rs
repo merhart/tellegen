@@ -2,7 +2,9 @@
 //! refrigerators, pumps.
 //!
 //! Translated from `ScheduledLoad` and `LightingLoad` of OCHRE 0.9.2
-//! (`ochre/Equipment/ScheduledLoad.py`, BSD-3-Clause, `licenses/OCHRE-LICENSE`).
+//! (`ochre/Equipment/ScheduledLoad.py`, BSD-3-Clause, `licenses/OCHRE-LICENSE`)
+//! and from `ScheduledEV` (`ochre/Equipment/EV.py`), which is a scheduled
+//! load counted under the end use "EV".
 
 use crate::equipment::{Control, Core, EndUse, EquipmentResult, OFF, ON, ON_OFF};
 use crate::error::DwellingError;

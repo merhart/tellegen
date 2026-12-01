@@ -22,14 +22,16 @@ Translated so far:
 | --- | --- |
 | `Equipment`: modes, minimum on and off times, ZIP voltage model | the base every device shares |
 | `ZIP Parameters.csv` | `ZipModel::table()` |
-| `ScheduledLoad`, `LightingLoad` | `ScheduledLoad` |
+| `ScheduledLoad`, `LightingLoad`, `ScheduledEV` | `ScheduledLoad` |
 | `Dwelling.update`: totals, end-use sums, control signals, dead grid | `Dwelling::step` |
 | `StateSpaceModel`, `RCModel`, `OneNodeRCModel` | `model::StateSpaceModel`, `model::RcModel` |
 | `StratifiedWaterModel`, `OneNodeWaterModel`, `TwoNodeWaterModel` | `model::StratifiedWaterModel` |
 | `WaterHeater`, `ElectricResistanceWaterHeater` | `ElectricResistanceWaterHeater` |
 | `Generator`, `Battery` | `Battery` |
 
-Event-based loads, electric vehicles, heat pump and gas water heaters, PV, gas
+An electric vehicle exists only as a scheduled charging profile
+(`"end_use": "ev"`); OCHRE's event-based vehicle with its own state of charge
+is not translated. Event-based loads, heat pump and gas water heaters, PV, gas
 generators, the building envelope and HVAC are not translated yet. Neither is
 duty cycle control of a water heater from outside, nor OCHRE's equivalent
 battery model.
@@ -117,7 +119,7 @@ gives no reactive power; `{"custom": {...}}` states the seven values.
   gives it here, or leaves it out and the schedule column
   `Zone Temperature (C)` is used.
 - `control`: signals by device name or by end-use name (`Water Heating`,
-  `Lighting`, `Other`). A device takes the signal under its own name, else
+  `EV`, `Battery`, `Lighting`, `Other`). A device takes the signal under its own name, else
   the one under its end use. A scheduled load accepts `load_fraction`,
   `p_setpoint_kw` and `gas_setpoint_therms_per_hour`. A water heater accepts
   `setpoint_c`, `deadband_k`, `max_power_kw` and a `load_fraction` of 0 (off)

@@ -33,6 +33,7 @@ fn load(reference: &Value) -> ScheduledLoad {
     let end_use = match equipment["class"].as_str().expect("class") {
         "ScheduledLoad" => EndUse::Other,
         "LightingLoad" => EndUse::Lighting,
+        "ScheduledEV" => EndUse::Ev,
         other => panic!("unknown class {other}"),
     };
     let minutes = |key: &str| equipment.get(key).and_then(Value::as_u64).unwrap_or(0) * 60;
@@ -178,4 +179,11 @@ fn the_corrected_zip_assignment_leaves_ochre() {
         largest > 0.05,
         "the assignments differ by {largest} kW at most"
     );
+}
+
+#[test]
+fn a_scheduled_electric_vehicle_follows_its_charging_profile() {
+    let reference = parse(include_str!("data/ochre/scheduled_ev.json"));
+    assert_eq!(load(&reference).end_use().name(), "EV");
+    compare(&reference, |_| 1.0);
 }

@@ -15,6 +15,8 @@ use crate::zip::{run_zip, ZipAssignment, ZipData};
 #[serde(rename_all = "snake_case")]
 pub enum EndUse {
     WaterHeating,
+    /// OCHRE's "EV". Only the scheduled vehicle (`ScheduledEV`) exists so far.
+    Ev,
     Battery,
     Lighting,
     Other,
@@ -25,6 +27,7 @@ impl EndUse {
     pub fn name(self) -> &'static str {
         match self {
             EndUse::WaterHeating => "Water Heating",
+            EndUse::Ev => "EV",
             EndUse::Battery => "Battery",
             EndUse::Lighting => "Lighting",
             EndUse::Other => "Other",
