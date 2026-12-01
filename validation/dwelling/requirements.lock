@@ -1,5 +1,7 @@
 # Resolved by: pip install ochre-nrel==0.9.2 'pyarrow<20' on python:3.12, 2026-12-01.
 # pyarrow is held below 20: later releases refuse the NumPy 1.26 that OCHRE requires.
+# mpmath is not an OCHRE dependency: make_reference.py uses it for the exact
+# discrete matrices that the RC model comparison measures both sides against.
 boto3==1.44.17
 botocore==1.44.17
 certifi==2026.11.20
@@ -17,6 +19,7 @@ jmespath==1.1.0
 kiwisolver==1.5.1
 llvmlite==0.50.0
 matplotlib==3.11.2
+mpmath==1.4.1
 NREL-PySAM==6.0.1
 numba==0.68.1
 numpy==1.26.4

@@ -22,8 +22,10 @@
 //! from OCHRE runs and the tests compare at every time step.
 //!
 //! Translated so far: the equipment base (modes, minimum on and off times,
-//! the ZIP voltage model), scheduled loads and lighting, and the dwelling's
-//! update with its handling of a dead grid and of control signals.
+//! the ZIP voltage model), scheduled loads and lighting, the dwelling's
+//! update with its handling of a dead grid and of control signals, and the
+//! state-space and RC network models ([`model`]) that water tanks, battery
+//! temperature and the envelope are built from.
 //!
 //! # Where the default follows OCHRE and where you can leave it
 //!
@@ -71,6 +73,7 @@
 pub mod dwelling;
 pub mod equipment;
 pub mod error;
+pub mod model;
 pub mod request;
 pub mod schedule;
 pub mod scheduled;

@@ -20,6 +20,9 @@ Translated so far:
 - the dwelling update: totals, end-use sums, control by end use or by device,
   and the handling of a dead grid.
 
+- the state-space model and RC thermal networks, with their own matrix
+  exponential, that later devices are built from.
+
 Not translated yet: event-based loads, electric vehicles, water heaters,
 batteries, PV, the envelope and HVAC.
 

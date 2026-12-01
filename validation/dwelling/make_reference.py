@@ -29,12 +29,14 @@ import json
 import pathlib
 import sys
 
+import mpmath
 import numpy as np
 import pandas as pd
 
 import ochre
 from ochre import Dwelling, Simulator
 from ochre.Equipment import ALL_END_USES, LightingLoad, ScheduledLoad
+from ochre.Models import RCModel
 from ochre.utils import load_csv
 
 START = dt.datetime(2018, 1, 1)
@@ -394,6 +396,189 @@ def case_dwelling_harness():
     }
 
 
+def exact_discrete(a_c, b_c, step_s, n_energy_flow_states):
+    """The discrete matrices of an RC model at 60 digits, rounded to doubles.
+
+    Both come from the exponential of the block matrix [[A_c, B_c], [0, 0]]
+    times the step, which holds for a singular A_c as well. The continuous
+    matrices are OCHRE's doubles taken as exact.
+    """
+    n, m = b_c.shape
+    with mpmath.workdps(60):
+        block = mpmath.zeros(n + m, n + m)
+        for i in range(n):
+            for j in range(n):
+                block[i, j] = mpmath.mpf(float(a_c[i, j])) * step_s
+            for j in range(m):
+                block[i, n + j] = mpmath.mpf(float(b_c[i, j])) * step_s
+        exponential = mpmath.expm(block)
+        a = [[float(exponential[i, j]) for j in range(n)] for i in range(n)]
+        b = [[float(exponential[i, n + j]) for j in range(m)] for i in range(n)]
+    # RCModel zeroes the carry-over of its energy flow states.
+    for i in range(n - n_energy_flow_states, n):
+        a[i][i] = 0.0
+    return a, b
+
+
+def rc_model_run(name, capacitances, resistances, external, step_s, seed, steps=60, **kwargs):
+    """Build one `RCModel`, record its matrices and step it with random inputs."""
+    rng = np.random.default_rng(seed)
+    model = RCModel(
+        capacitances=dict(capacitances),
+        resistances={(a, b): r for a, b, r in resistances},
+        external_nodes=list(external),
+        name=name,
+        start_time=START,
+        time_res=dt.timedelta(seconds=step_s),
+        duration=dt.timedelta(seconds=step_s) * steps,
+        verbosity=0,
+        save_results=False,
+        **kwargs,
+    )
+    n_nodes = len(capacitances)
+    initial = np.zeros(model.nx)
+    initial[:n_nodes] = np.round(rng.uniform(10.0, 60.0, n_nodes), 3)
+    model.states[:] = initial
+    # Temperatures for the external nodes, heat for the internal ones.
+    is_temperature = [input_name.startswith("T_") for input_name in model.input_names]
+    # Solve for the heat into a node that brings that node to a temperature,
+    # alone or shared with the next node that takes heat. Heat far from the
+    # node has no effect on it within a step, and the solve would be noise.
+    heat_inputs = [i for i, t in enumerate(is_temperature) if not t]
+    first = int(rng.integers(0, len(heat_inputs)))
+    solve_inputs = heat_inputs[first : first + 2] if seed % 3 else heat_inputs[first : first + 1]
+    solve_state = model.state_names.index("T_" + model.input_names[solve_inputs[0]][2:])
+    solve_ratios = [0.75, 0.25] if len(solve_inputs) == 2 and seed % 2 else None
+
+    inputs, controls, next_states, solved = [], [], [], []
+    for _ in range(steps):
+        values = [
+            float(np.round(rng.uniform(-5.0, 35.0), 3)) if t else float(np.round(rng.uniform(0.0, 4000.0), 1))
+            for t in is_temperature
+        ]
+        model.update_inputs(values)
+        desired = float(np.round(rng.uniform(20.0, 60.0), 3))
+        solved.append(
+            {
+                "desired": desired,
+                "input_change": float(
+                    model.solve_for_inputs(
+                        solve_state, solve_inputs, desired, u_ratios=solve_ratios, solve_as_output=False
+                    )
+                ),
+            }
+        )
+        draw = rng.uniform()
+        if draw < 0.6:
+            control = None
+            model.update_model()
+        elif draw < 0.85:
+            # A dictionary replaces the named inputs.
+            picks = rng.choice(model.nu, size=min(2, model.nu), replace=False)
+            control = {"replace": [[int(i), float(np.round(rng.uniform(0.0, 500.0), 2))] for i in picks]}
+            model.update_model({model.input_names[i]: v for i, v in control["replace"]})
+        else:
+            # A full list replaces every input.
+            control = {"all": [float(np.round(rng.uniform(0.0, 50.0), 2)) for _ in range(model.nu)]}
+            model.update_model(control["all"])
+        inputs.append(values)
+        controls.append(control)
+        next_states.append(model.next_states.tolist())
+        model.update_results()
+
+    a_exact, b_exact = exact_discrete(model.A_c, model.B_c, step_s, model.n_energy_flow_states)
+    return {
+        "name": name,
+        "capacitances": [[node, value] for node, value in capacitances],
+        "resistances": [[a, b, r] for a, b, r in resistances],
+        "external_nodes": list(external),
+        "energy_flow_states": [list(pair) for pair in kwargs.get("energy_flow_states", [])],
+        "unused_inputs": list(kwargs.get("unused_inputs", [])),
+        "step_s": step_s,
+        "state_names": list(model.state_names),
+        "input_names": list(model.input_names),
+        "A_c": model.A_c.tolist(),
+        "B_c": model.B_c.tolist(),
+        "A": model.A.tolist(),
+        "B": model.B.tolist(),
+        "A_exact": a_exact,
+        "B_exact": b_exact,
+        "initial_states": initial.tolist(),
+        "inputs": inputs,
+        "control": controls,
+        "next_states": next_states,
+        "solve": {"state": solve_state, "inputs": solve_inputs, "ratios": solve_ratios, "steps": solved},
+    }
+
+
+def case_rc_models():
+    chain = [("N1", 4.0e5), ("N2", 9.0e5), ("N3", 2.5e5), ("N4", 6.0e5)]
+    chain_r = [
+        ("AMB", "N1", 0.004),
+        ("N1", "N2", 0.002),
+        ("N2", "N3", 0.0035),
+        ("N3", "N4", 0.0015),
+        ("N4", "GND", 0.006),
+        ("N2", "AMB", 0.05),
+    ]
+    tank = [(f"W{i}", 4.186e3 * 189.0 / 12) for i in range(1, 13)]
+    tank_r = [(f"W{i}", f"W{i + 1}", 0.38) for i in range(1, 12)]
+    tank_r += [(f"W{i}", "AMB", 16.0 + 0.5 * i) for i in range(1, 13)]
+    models = [
+        rc_model_run("one_node", [("INT", 2.0e5)], [("INT", "EXT", 0.01)], ["EXT"], 60, 1),
+        rc_model_run("chain_1min", chain, chain_r, ["AMB", "GND"], 60, 2),
+        rc_model_run("chain_15min", chain, chain_r, ["AMB", "GND"], 900, 3),
+        rc_model_run("chain_1s", chain, chain_r, ["AMB", "GND"], 1, 4),
+        rc_model_run(
+            "stiff_1h",
+            [("FAST", 5.0e2), ("MID", 3.0e4), ("SLOW", 8.0e6)],
+            [("FAST", "MID", 1.0e-3), ("MID", "SLOW", 0.02), ("SLOW", "OUT", 5.0), ("FAST", "OUT", 0.3)],
+            ["OUT"],
+            3600,
+            5,
+        ),
+        rc_model_run(
+            "floating_star",
+            [("A", 3.0e5), ("B", 5.0e5), ("C", 2.0e5)],
+            [
+                ("A", "B", 0.02),
+                ("A", "F1", 0.004),
+                ("F1", "B", 0.006),
+                ("F1", "AMB", 0.03),
+                ("B", "C", 0.01),
+                ("C", "F2", 0.0),
+                ("F2", "AMB", 0.08),
+                ("F2", "B", 0.05),
+            ],
+            ["AMB"],
+            60,
+            6,
+        ),
+        rc_model_run(
+            "energy_flow",
+            chain,
+            chain_r,
+            ["AMB", "GND"],
+            60,
+            7,
+            energy_flow_states=[("AMB", "N1"), ("N1", "N2"), ("GND", "N4")],
+        ),
+        rc_model_run(
+            "unused_inputs", chain, chain_r, ["AMB", "GND"], 300, 8, unused_inputs=["H_N2", "H_N3", "T_GND"]
+        ),
+        rc_model_run("tank_12_nodes", tank, tank_r, ["AMB"], 60, 9),
+        rc_model_run("tank_12_nodes_10min", tank, tank_r, ["AMB"], 600, 10),
+    ]
+    return {
+        "meta": meta(
+            "rc_models",
+            "public",
+            "RCModel matrices, time steps and solve_for_inputs for networks of several shapes.",
+        ),
+        "models": models,
+    }
+
+
 def case_zip_table():
     return {
         "meta": meta(
@@ -406,6 +591,7 @@ def case_zip_table():
 
 
 CASES = [
+    case_rc_models,
     case_zip_table,
     case_scheduled_mels,
     case_scheduled_public_voltage,

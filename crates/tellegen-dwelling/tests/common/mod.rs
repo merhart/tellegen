@@ -11,19 +11,50 @@ use tellegen_dwelling::{Control, ZipChoice, ZipModel};
 pub const TOLERANCE: f64 = 1e-13;
 
 /// Largest deviation seen by one test, printed when it ends.
-#[derive(Default)]
 pub struct Deviation {
+    tolerance: f64,
     max: f64,
     count: usize,
 }
 
+impl Default for Deviation {
+    fn default() -> Self {
+        Self::within(TOLERANCE)
+    }
+}
+
 impl Deviation {
+    /// A tally that requires agreement within `tolerance`.
+    pub fn within(tolerance: f64) -> Self {
+        Self {
+            tolerance,
+            max: 0.0,
+            count: 0,
+        }
+    }
+
+    pub fn max(&self) -> f64 {
+        self.max
+    }
+
     pub fn check(&mut self, actual: f64, expected: f64, what: &str, step: usize) {
-        let scale = expected.abs().max(1.0);
+        self.check_scaled(actual, expected, expected.abs().max(1.0), what, step);
+    }
+
+    /// Compare relative to `scale` instead of the reference value, for the
+    /// entries of a matrix whose size the largest entry sets.
+    pub fn check_scaled(
+        &mut self,
+        actual: f64,
+        expected: f64,
+        scale: f64,
+        what: &str,
+        step: usize,
+    ) {
         let deviation = (actual - expected).abs() / scale;
         assert!(
-            deviation <= TOLERANCE,
-            "{what} at step {step}: {actual} here, {expected} in OCHRE"
+            deviation <= self.tolerance,
+            "{what} at {step}: {actual} here, {expected} in OCHRE, {deviation:e} apart"
         );
         self.max = self.max.max(deviation);
         self.count += 1;

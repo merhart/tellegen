@@ -24,6 +24,7 @@ Translated so far:
 | `ZIP Parameters.csv` | `ZipModel::table()` |
 | `ScheduledLoad`, `LightingLoad` | `ScheduledLoad` |
 | `Dwelling.update`: totals, end-use sums, control signals, dead grid | `Dwelling::step` |
+| `StateSpaceModel`, `RCModel`, `OneNodeRCModel` | `model::StateSpaceModel`, `model::RcModel` |
 
 Event-based loads, electric vehicles, water heaters, batteries, PV, the
 building envelope and HVAC are not translated yet.
@@ -102,8 +103,19 @@ tests rebuild the same inputs and compare electric, reactive and gas power per
 device, per end use and in total, and compare modes, the time in each mode and
 the number of mode changes exactly. They need neither Python nor OCHRE.
 
-The tests require agreement within a relative 1e-13. The largest deviation
-observed is one rounding step of a 64-bit float.
+For scheduled loads and the dwelling the tests require agreement within a
+relative 1e-13. The largest deviation observed is one rounding step of a
+64-bit float.
+
+The RC network models are compared in four parts: the continuous matrices
+(within 1e-14 of their largest entry), the discrete matrices (within 1e-11),
+sixty time steps of each network (within 1e-9) and the solved inputs (within
+1e-9). The discrete matrices come from a matrix exponential, which SciPy and
+this crate compute with different variants of the same method. To tell which
+side a difference belongs to, the reference also holds the exact discrete
+matrices, computed at 60 digits. Against those, OCHRE's matrices are up to
+3e-13 off and this crate's up to 1e-12, both where OCHRE's formula for the
+input matrix loses digits: at short time steps and in stiff networks.
 
 Three kinds of reference run exist, and each file names its own: OCHRE's
 public update call; a device run with the voltage written into its schedule,

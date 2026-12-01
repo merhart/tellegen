@@ -16,6 +16,9 @@ pub enum DwellingError {
     Model { equipment: String, message: String },
     /// The dwelling was driven out of order or past the end of its time grid.
     State(String),
+    /// A numerical model could not be built or advanced, such as an RC
+    /// network with a non-positive resistance.
+    Numerical(String),
 }
 
 impl fmt::Display for DwellingError {
@@ -25,6 +28,7 @@ impl fmt::Display for DwellingError {
             DwellingError::Schedule(m) => write!(f, "schedule: {m}"),
             DwellingError::Model { equipment, message } => write!(f, "{equipment}: {message}"),
             DwellingError::State(m) => write!(f, "dwelling state: {m}"),
+            DwellingError::Numerical(m) => write!(f, "numerical model: {m}"),
         }
     }
 }
@@ -39,6 +43,7 @@ impl DwellingError {
             DwellingError::Schedule(_) => "schedule",
             DwellingError::Model { .. } => "model",
             DwellingError::State(_) => "state",
+            DwellingError::Numerical(_) => "numerical",
         }
     }
 }

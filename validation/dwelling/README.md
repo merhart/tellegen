@@ -47,6 +47,10 @@ Each reference file names one of these in `meta.drive`.
   without `Dwelling.__init__`, holding scheduled loads and no envelope. A
   complete OCHRE Dwelling replaces it once the envelope is translated.
 
+For the RC models the script also writes exact discrete matrices, computed
+with mpmath at 60 digits from OCHRE's continuous matrices. mpmath is not an
+OCHRE dependency; it is in `requirements.lock` for this purpose only.
+
 ## What the comparison found in OCHRE 0.9.2
 
 - **The voltage input does not reach the devices.** `Simulator.update_inputs`
@@ -54,6 +58,13 @@ Each reference file names one of these in `meta.drive`.
   device lists "Voltage (-)". Power is therefore independent of voltage, except
   that a dead grid (voltage 0) switches electric devices off.
   `scheduled_public_voltage.json` records it.
+- **The input matrix loses digits at short time steps.**
+  `StateSpaceModel.to_discrete` computes `B = A_c^-1 (A - I) B_c`. When the
+  step is short against the network's time constants, `A` is close to the
+  identity and the subtraction cancels: for a 12-node tank at a one-minute
+  step OCHRE's `B` is 1e-13 from exact, where its `A` is exact to the last
+  bit. The effect on a temperature is far below anything measurable.
+  `rc_models.json` records it.
 - **`Equipment.run_zip` uses the coefficients crosswise.** Real power is scaled
   with `Zq, Iq, Pq` and reactive power with `Zp, Ip, Pp`.
   `scheduled_injected_voltage.json` records it.
@@ -69,3 +80,10 @@ deviation of at most 1e-13. On x86-64 Linux the largest is 2.2e-16, one
 rounding step of a 64-bit float: NumPy and Rust round `tan(acos(pf))` and a
 three-term dot product differently. Modes, the time in each mode and the
 number of mode changes are compared exactly.
+
+The RC models have wider bounds, stated with their reasons in
+`crates/tellegen-dwelling/tests/ochre_models.rs`: 1e-14 for the continuous
+matrices, 1e-11 for the discrete ones and 1e-9 along a run. The largest
+differences seen are 2e-16, 7e-13 and 2.4e-11. Measured against the exact
+matrices, OCHRE is up to 3e-13 off and this crate up to 1e-12; the test
+requires this crate to stay within four times OCHRE's distance.
