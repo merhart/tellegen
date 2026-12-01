@@ -58,6 +58,9 @@ pub struct Observation {
     pub meter_kw: f64,
     /// Power of the devices that store no energy in the step before, in kW.
     pub inflexible_kw: f64,
+    /// Temperature of the living space now, in degrees C, for a dwelling
+    /// with an envelope.
+    pub indoor_temperature_c: Option<f64>,
     pub devices: Vec<DeviceObservation>,
 }
 
@@ -121,6 +124,9 @@ impl Observation {
             voltage_pu: at(&signals.voltage_pu, step, 1.0),
             meter_kw: last.map_or(0.0, |result| result.electric_kw),
             inflexible_kw: last.map_or(0.0, StepResult::inflexible_electric_kw),
+            indoor_temperature_c: dwelling
+                .envelope()
+                .map(tellegen_dwelling::envelope::Envelope::indoor_temperature_c),
             devices,
         }
     }

@@ -114,6 +114,13 @@ pub fn run(scenario: &Scenario, controller: &mut dyn Controller) -> Result<RunRe
     let signals = &scenario.signals;
     let steps = dwelling.time().steps;
     let mut tally = Tally::new(&dwelling);
+    // Comfort is measured against the setpoints of the schedule.
+    let setpoint = |column: &str, step: usize| -> Option<f64> {
+        scenario
+            .schedule
+            .column(column)
+            .and_then(|values| values.get(step).copied())
+    };
     let mut meter_kw = Vec::with_capacity(steps);
     let mut last = None;
     for step in 0..steps {
@@ -141,6 +148,8 @@ pub fn run(scenario: &Scenario, controller: &mut dyn Controller) -> Result<RunRe
             &dwelling,
             at(&signals.import_price, step, 0.0),
             at(&signals.export_price, step, 0.0),
+            setpoint("HVAC Heating Setpoint (C)", step),
+            setpoint("HVAC Cooling Setpoint (C)", step),
         );
         meter_kw.push(result.electric_kw);
         last = Some(result);

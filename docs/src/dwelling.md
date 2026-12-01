@@ -310,8 +310,10 @@ put the heating into the appliance's electric power.
 `tellegen-hems` is a test bench around a dwelling. A scenario adds prices and
 grid signals to the dwelling and its schedules; a strategy returns control
 signals for each time step from an observation of the step before; the bench
-computes cost, peaks, self-consumption, unmet hot water and vehicle charge and
-battery use, for the strategy and for the dwelling left to itself. A strategy
+computes cost, peaks, self-consumption, unmet hot water and vehicle charge,
+battery use and, for a dwelling with an envelope, how far and how long the
+living space was beyond the setpoints of the schedule, for the strategy and
+for the dwelling left to itself. A strategy
 is a Rust `Controller` or, from any other language, a function from the
 observation's JSON to the action's JSON. The crate's README has the fields.
 

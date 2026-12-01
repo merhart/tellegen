@@ -91,6 +91,7 @@ action's JSON, given to `run_json`, which returns the comparison as JSON.
 | `self_sufficiency` | share of the consumption met on site |
 | `unmet_hot_water_kwh` | heat fixtures asked for and the tank could not give |
 | `unmet_ev_charge_kwh` | charge vehicles lacked on arrival beyond empty |
+| `cold_degree_hours`, `warm_degree_hours` | how far and how long the living space was beyond the heating or cooling setpoint of the schedule, in kelvin hours; for a dwelling with an envelope |
 | `battery_throughput_kwh` | energy through the batteries, both ways |
 | `battery_capacity_change_kwh` | change in the batteries' nominal capacity |
 | `islanded_steps`, `dark_steps` | dead-grid steps the dwelling stayed on, or not |
@@ -101,4 +102,6 @@ A run also returns the power at the meter in every step.
 ## What it does not do yet
 
 The bench has no wasm binding of its own, runs one dwelling, and knows no
-network: the voltage is an input, not the result of a power flow.
+network: the voltage is an input, not the result of a power flow. Heating and
+cooling equipment has no storage view yet; a strategy sees the indoor
+temperature (`indoor_temperature_c`) and steers it by setpoint or capacity.

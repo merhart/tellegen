@@ -271,3 +271,110 @@ fn a_dead_grid_is_counted_as_islanded_or_dark() {
     let carried = run(&scenario, &mut follow).expect("a run").metrics;
     assert_eq!((carried.islanded_steps, carried.dark_steps), (8, 0));
 }
+
+/// A winter day in quarter hours for a small house: one room behind an
+/// insulated wall, an electric furnace that holds 20 degrees C, and a tariff
+/// that is dear in the evening.
+fn winter_house() -> Scenario {
+    let steps = 96;
+    let price: Vec<f64> = (0..steps)
+        .map(|s| if (68..84).contains(&s) { 0.45 } else { 0.25 })
+        .collect();
+    let scenario = serde_json::json!({
+        "name": "a winter day",
+        "dwelling": {
+            "time": { "step_s": 900, "steps": steps },
+            "envelope": {
+                "zones": [{
+                    "name": "indoor", "volume_m3": 300.0,
+                    "infiltration_method": "ach", "air_changes_per_hour": 0.4
+                }],
+                "boundaries": [{
+                    "name": "Exterior Wall", "label": "EW", "area_m2": [60.0, 60.0, 60.0, 60.0],
+                    "azimuth_deg": [0.0, 90.0, 180.0, 270.0],
+                    "exterior_zone_label": "EXT", "interior_zone_label": "LIV",
+                    "resistances": [0.1065, 0.11, 1.786, 0.07923],
+                    "capacitances": [1.768284196, 7.905278413, 22.7328606, 8.51861898]
+                }],
+                "initial_indoor_temperature_c": 20.0
+            },
+            "equipment": [
+                { "kind": "scheduled", "name": "MELs", "zip": "none", "sensible_gain_fraction": 0.9 },
+                {
+                    "kind": "hvac", "device": "electric_furnace", "zip": "none",
+                    "capacity_w": [12000.0], "eir": [1.0], "rated_auxiliary_power_w": 200.0
+                }
+            ]
+        },
+        "schedule": {
+            "MELs (kW)": vec![0.4; steps],
+            "Ambient Dry Bulb (C)": vec![-2.0; steps],
+            "Ambient Humidity Ratio (-)": vec![0.002; steps],
+            "HVAC Heating Setpoint (C)": vec![20.0; steps]
+        },
+        "signals": { "import_price": price, "price_horizon_steps": 8 }
+    });
+    Scenario::from_json(&scenario.to_string()).expect("a scenario")
+}
+
+#[test]
+fn a_house_holds_its_setpoint_without_control() {
+    let result = run(&winter_house(), &mut NoControl).expect("a run");
+    let m = &result.metrics;
+    // The furnace has ideal capacity: the room stays at the setpoint.
+    assert!(m.cold_degree_hours < 1e-6, "{} K h", m.cold_degree_hours);
+    assert_eq!(m.warm_degree_hours, 0.0);
+    // Losing heat at 22 K below the room for a day takes tens of kWh.
+    assert!(
+        m.import_kwh > 20.0 && m.import_kwh < 200.0,
+        "{} kWh",
+        m.import_kwh
+    );
+}
+
+/// Preheat before the dear hours, then let the room cool through them.
+fn setback(observation: &Observation) -> Result<Action, String> {
+    assert!(observation.indoor_temperature_c.is_some());
+    let dear = observation.import_price > 0.4;
+    let dear_ahead = observation
+        .import_price_ahead
+        .iter()
+        .take(4)
+        .any(|p| *p > 0.4);
+    let setpoint = if dear {
+        18.0
+    } else if dear_ahead {
+        21.5
+    } else {
+        return Ok(Action::new());
+    };
+    let mut action = Action::new();
+    action.insert(
+        "HVAC Heating".to_owned(),
+        serde_json::from_value(serde_json::json!({ "setpoint_c": setpoint }))
+            .map_err(|e| e.to_string())?,
+    );
+    Ok(action)
+}
+
+#[test]
+fn a_setback_trades_comfort_for_cost_and_the_bench_shows_both() {
+    let comparison = compare(&winter_house(), &mut setback).expect("a comparison");
+    let (base, rule) = (&comparison.baseline.metrics, &comparison.controlled.metrics);
+    println!(
+        "setback: cost {:.2} against {:.2}, {:.1} against {:.1} kWh, {:.2} K h cold",
+        rule.cost, base.cost, rule.import_kwh, base.import_kwh, rule.cold_degree_hours
+    );
+    assert!(rule.cost < base.cost, "{} against {}", rule.cost, base.cost);
+    // Against the schedule's setpoint the room was cold for a while.
+    assert!(
+        rule.cold_degree_hours > 1.0,
+        "{} K h",
+        rule.cold_degree_hours
+    );
+    assert!(
+        rule.cold_degree_hours < 10.0,
+        "{} K h",
+        rule.cold_degree_hours
+    );
+}

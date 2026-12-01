@@ -29,6 +29,13 @@ pub struct Metrics {
     pub unmet_hot_water_kwh: f64,
     /// Charge electric vehicles lacked on arrival beyond empty, in kWh.
     pub unmet_ev_charge_kwh: f64,
+    /// How far and how long the living space was colder than the heating
+    /// setpoint of the schedule, in kelvin hours. A strategy that lowers
+    /// the setpoint is measured against the schedule's, not its own. Zero
+    /// for a dwelling without an envelope or without such a setpoint.
+    pub cold_degree_hours: f64,
+    /// The same above the cooling setpoint of the schedule.
+    pub warm_degree_hours: f64,
     /// Energy through the batteries, charging and discharging, in kWh.
     pub battery_throughput_kwh: f64,
     /// Change in the batteries' nominal capacity over the run, in kWh;
@@ -76,6 +83,8 @@ impl Tally {
         dwelling: &Dwelling,
         import_price: f64,
         export_price: f64,
+        heating_setpoint_c: Option<f64>,
+        cooling_setpoint_c: Option<f64>,
     ) {
         let m = &mut self.metrics;
         let hours = self.hours_per_step;
@@ -103,6 +112,14 @@ impl Tally {
                     m.unmet_ev_charge_kwh += vehicle.unmet_load_kwh();
                 }
                 _ => {}
+            }
+        }
+        if let Some(indoor) = result.indoor_temperature_c {
+            if let Some(setpoint) = heating_setpoint_c {
+                m.cold_degree_hours += (setpoint - indoor).max(0.0) * hours;
+            }
+            if let Some(setpoint) = cooling_setpoint_c {
+                m.warm_degree_hours += (indoor - setpoint).max(0.0) * hours;
             }
         }
         if result.voltage_pu == 0.0 {
