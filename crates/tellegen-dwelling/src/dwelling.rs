@@ -632,3 +632,18 @@ impl Dwelling {
         self.total_gas_therms_per_hour = 0.0;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A host may step dwellings on worker threads and read them from
+    /// others; shared schedule columns and names must not take that away.
+    #[test]
+    fn a_dwelling_can_be_sent_to_and_shared_between_threads() {
+        fn sent_and_shared<T: Send + Sync>() {}
+        sent_and_shared::<Dwelling>();
+        sent_and_shared::<StepResult>();
+        sent_and_shared::<ScheduleTable>();
+    }
+}
