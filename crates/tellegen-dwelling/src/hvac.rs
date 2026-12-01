@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::envelope::{Envelope, ZoneName};
 use crate::equipment::{Control, Core, EndUse, EquipmentResult, OFF, ON, ON_OFF};
 use crate::error::DwellingError;
+use crate::model::power::cube;
 use crate::model::{coil, psychro};
 use crate::request::{ModelOptions, TimeGrid, ZipChoice};
 use crate::schedule::{Column, ScheduleTable};
@@ -1848,8 +1849,8 @@ impl Hvac {
                     t_out,
                     t_out.powf(2.0),
                     plr * t_out,
-                    plr.powf(3.0),
-                    t_out.powf(3.0),
+                    cube(plr),
+                    cube(t_out),
                     plr.powf(2.0) * t_out,
                     plr * t_out.powf(2.0),
                 ],

@@ -87,8 +87,8 @@ let step = dwelling.step(&StepInputs::default()).expect("a time step");
 println!("{} W, {} var", step.power_w(), step.reactive_var());
 ```
 
-A step of a whole house takes 4 to 10 microseconds, a year at 15 minutes a
-third of a second; `tests/timing.rs` measures it, and `docs/src/dwelling.md`
+A step of a whole house takes 3 to 8 microseconds, a year at 15 minutes a
+quarter of a second; `tests/timing.rs` measures it, and `docs/src/dwelling.md`
 says what keeps it there.
 
 The library has no clock, no filesystem access and no randomness. The default

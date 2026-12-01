@@ -17,6 +17,7 @@ use crate::envelope::zone::{Zone, ZoneName, ZoneRadiation, ZoneSpec};
 use crate::error::DwellingError;
 use crate::model::humidity::{dry_air_density, HumidityModel};
 use crate::model::linalg::Matrix;
+use crate::model::power::fourth;
 use crate::model::rc::{RcModel, RcParameters};
 use crate::request::TimeGrid;
 use crate::schedule::{Column, ScheduleTable};
@@ -982,13 +983,13 @@ impl Envelope {
 fn exterior_radiation(state: &mut SurfaceState, t_ext: f64, t_sky: Option<f64>) -> bool {
     let surface = &state.surface;
     let e_factor = surface.e_factor.unwrap_or(0.0);
-    let from_air = (t_ext + KELVIN).powf(4.0);
+    let from_air = fourth(t_ext + KELVIN);
     let incoming = match t_sky {
         None => e_factor * from_air,
         Some(t_sky) => {
             e_factor
                 * ((1.0 - surface.sky_view_factor) * from_air
-                    + surface.sky_view_factor * (t_sky + KELVIN).powf(4.0))
+                    + surface.sky_view_factor * fourth(t_sky + KELVIN))
         }
     };
     // The surface temperature without radiation.
@@ -996,7 +997,7 @@ fn exterior_radiation(state: &mut SurfaceState, t_ext: f64, t_sky: Option<f64>) 
     let mut fluctuating = false;
     for _ in 0..surface.iterations {
         let t = state.temperature;
-        state.lwr_gain = incoming - e_factor * (t + KELVIN).powf(4.0);
+        state.lwr_gain = incoming - e_factor * fourth(t + KELVIN);
         let balanced = (t_init + (state.solar_gain + state.lwr_gain) * surface.radiation_res)
             .max(t - 2.0)
             .min(t + 2.0);
@@ -1011,7 +1012,7 @@ fn exterior_radiation(state: &mut SurfaceState, t_ext: f64, t_sky: Option<f64>) 
             fluctuating = true;
         }
     }
-    state.lwr_gain = incoming - e_factor * (state.temperature + KELVIN).powf(4.0);
+    state.lwr_gain = incoming - e_factor * fourth(state.temperature + KELVIN);
     fluctuating
 }
 

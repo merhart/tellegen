@@ -10,6 +10,7 @@
 pub mod coil;
 pub mod humidity;
 pub mod linalg;
+pub mod power;
 pub mod psychro;
 pub mod rc;
 pub mod state_space;

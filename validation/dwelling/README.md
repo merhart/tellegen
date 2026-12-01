@@ -206,6 +206,12 @@ The event-based appliances are compared in `tests/ochre_event_load.rs`; OCHRE
 reads their runs from the power schedule, as its dwelling does, and samples
 nothing. Power must agree within 1e-13; the largest difference seen is 2e-16.
 
+Third and fourth powers are not taken through `pow` as in OCHRE but formed
+exactly and rounded once (`model::power`), for speed and to be the same on
+every platform. glibc's `pow` returns the same float in all but about one
+call in 1200. The deviations stated in this section were measured with the
+exact products; with `pow` each was within 2 percent of the value given.
+
 The envelope is compared in `tests/ochre_envelope.rs` (each boundary as OCHRE
 builds it, within 1e-13) and `tests/ochre_envelope_model.rs`: OCHRE's
 `Envelope` for its two sample buildings in Denver weather, without equipment

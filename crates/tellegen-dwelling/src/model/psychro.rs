@@ -10,6 +10,7 @@
 use std::sync::OnceLock;
 
 use crate::error::DwellingError;
+use crate::model::power::{cube, fourth};
 
 /// Gas constant of dry air in J/kg-K.
 const R_DA: f64 = 287.042;
@@ -39,12 +40,12 @@ pub fn sat_vap_pres(t_dry_bulb: f64) -> Result<f64, DwellingError> {
     let ln_pws = if t_dry_bulb <= TRIPLE_POINT_WATER_C {
         -5.6745359E+03 / t + 6.3925247 - 9.677843E-03 * t
             + 6.2215701E-07 * t.powf(2.0)
-            + 2.0747825E-09 * t.powf(3.0)
-            - 9.484024E-13 * t.powf(4.0)
+            + 2.0747825E-09 * cube(t)
+            - 9.484024E-13 * fourth(t)
             + 4.1635019 * t.ln()
     } else {
         -5.8002206E+03 / t + 1.3914993 - 4.8640239E-02 * t + 4.1764768E-05 * t.powf(2.0)
-            - 1.4452093E-08 * t.powf(3.0)
+            - 1.4452093E-08 * cube(t)
             + 6.5459673 * t.ln()
     };
     Ok(ln_pws.exp())
@@ -57,7 +58,7 @@ fn d_ln_pws(t_dry_bulb: f64) -> f64 {
         5.6745359E+03 / t.powf(2.0) - 9.677843E-03
             + 2.0 * 6.2215701E-07 * t
             + 3.0 * 2.0747825E-09 * t.powf(2.0)
-            - 4.0 * 9.484024E-13 * t.powf(3.0)
+            - 4.0 * 9.484024E-13 * cube(t)
             + 4.1635019 / t
     } else {
         5.8002206E+03 / t.powf(2.0) - 4.8640239E-02 + 2.0 * 4.1764768E-05 * t

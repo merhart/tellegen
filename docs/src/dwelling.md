@@ -563,13 +563,13 @@ size:
 
 | Dwelling | A step | Building it |
 | --- | --- | --- |
-| House with attic, garage and crawlspace (57 envelope states), heat pump, heat pump water heater, nine loads; 15 minutes | 9.9 µs (11.0 µs) | 0.8 ms (1.3 ms) |
-| The same at one minute, behind thermostats | 7.2 µs (8.1 µs) | 0.8 ms (1.2 ms) |
-| House with attic (29 states), heat pump, resistance water heater, ten loads; one minute | 4.0 µs (4.3 µs) | 0.4 ms (0.5 ms) |
+| House with attic, garage and crawlspace (57 envelope states), heat pump, heat pump water heater, nine loads; 15 minutes | 7.5 µs (8.9 µs) | 0.8 ms (1.3 ms) |
+| The same at one minute, behind thermostats | 5.7 µs (6.8 µs) | 0.8 ms (1.2 ms) |
+| House with attic (29 states), heat pump, resistance water heater, ten loads; one minute | 3.2 µs (3.6 µs) | 0.4 ms (0.5 ms) |
 
-A year of the first house at 15 minutes is a third of a second.
+A year of the first house at 15 minutes is a quarter of a second.
 
-Four things keep it there, none of which changes a result:
+Four things keep it there that change no result:
 
 - A device shares the schedule columns it reads with the `ScheduleTable`
   instead of copying them, and tables can share a column too:
@@ -584,6 +584,17 @@ Four things keep it there, none of which changes a result:
 - The wet bulb temperature of the living space, the costliest of the
   humidity results, is found when a device asks for it; only a heat pump
   water heater does.
+
+A fifth does change results, in their last digit. OCHRE's radiation balance
+raises temperatures to the fourth power and PsychroLib's saturation pressure
+cubes them, both through the platform's `pow`; together these were a third
+of a step. `model::power` forms the products exactly and rounds them once,
+which is three times as fast and gives the same number on every platform.
+glibc's `pow`, which OCHRE runs on, returns that number in all but one call
+of about 1200 and its neighbor in the rest, so a result here can differ from
+one computed through `pow` in its last digit. The comparisons with OCHRE
+did not move: where a largest deviation changed at all, it changed by less
+than 2 percent of itself, and the largest of all stayed as it was.
 
 The checksum is there for whoever goes on with this: a change that is meant
 to save time and nothing else must leave it as it was.

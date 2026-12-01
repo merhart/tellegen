@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::DwellingError;
 use crate::model::humidity::{HumidityModel, H_VAP};
 use crate::model::linalg::pairwise_sum;
+use crate::model::power::fourth;
 
 /// Heat capacity of air in kJ/kg-K.
 const CP_AIR: f64 = 1.006;
@@ -436,7 +437,7 @@ impl ZoneRadiation {
             .zip(&self.e_factors)
             .zip(&self.temperatures)
         {
-            *out = e_factor * (t + KELVIN).powf(4.0);
+            *out = e_factor * fourth(t + KELVIN);
         }
     }
 
