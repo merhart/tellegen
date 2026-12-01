@@ -1,11 +1,13 @@
 //! The numerical models devices are built from: a discrete-time state-space
 //! model, the resistor-capacitor networks OCHRE uses for water tanks, battery
 //! temperature and the building envelope, the stratified water tank, and
-//! the humidity of a zone's air with the psychrometric functions behind it.
+//! the humidity of a zone's air with the psychrometric functions behind it,
+//! and a cooling coil's split between cooling and drying.
 //!
-//! Translated from `ochre/Models` of OCHRE 0.9.2 (BSD-3-Clause,
+//! Translated from `ochre/Models` and `ochre/utils` of OCHRE 0.9.2 (BSD-3-Clause,
 //! `licenses/OCHRE-LICENSE`).
 
+pub mod coil;
 pub mod humidity;
 pub mod linalg;
 pub mod psychro;

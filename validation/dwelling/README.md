@@ -153,6 +153,9 @@ differences seen are 4e-12 and 4e-11. OCHRE's totals over a zone's surfaces
 are NumPy sums, which add in eight interleaved partial sums; the crate adds
 in the same order.
 
+The cooling coil functions are compared in `tests/ochre_coil.rs` within 1e-12;
+the largest difference seen is 9e-15.
+
 To write only some files, name their cases after the folder, for example
 `... tests/data/ochre envelope envelope_boundaries`.
 

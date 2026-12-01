@@ -51,6 +51,7 @@ Translated so far:
   gains, long-wave radiation outdoors and between the surfaces of a zone,
   infiltration, forced and natural ventilation, and the indoor humidity. It
   runs by itself, free-floating; a dwelling holds it once HVAC is translated.
+- a cooling coil's sensible heat ratio, the first piece of HVAC.
 - the equivalent battery model: every device that stores energy also
   reports itself as a battery (energy, range, maximum power, efficiency,
   baseline power), so a controller can treat them alike.

@@ -29,6 +29,7 @@ Translated so far:
 | `HumidityModel`, and the PsychroLib functions it calls | `model::HumidityModel`, `model::psychro` |
 | `Boundary`, `BoundarySurface` and their helpers in `utils/envelope.py` | `envelope::Boundary` |
 | `Zone`, `Envelope` | `envelope::Zone`, `envelope::Envelope` |
+| `calculate_shr`, `coil_ao_factor`, `coil_bypass_factor` in `utils/equipment.py` | `model::coil` |
 | `WaterHeater`, `ElectricResistanceWaterHeater`, `HeatPumpWaterHeater` | `WaterHeater` |
 | `Generator`, `Battery` | `Battery` |
 | `EventBasedLoad`, `ElectricVehicle` with a given `event_schedule` | `ElectricVehicle` |
@@ -424,6 +425,11 @@ temperatures, 4e-11 of a kW for heat). The indoor temperature at the start
 is given; OCHRE would otherwise draw it at random. Interior radiation as a
 resistance, infiltration as a resistance and model reduction are not
 translated.
+
+HVAC has begun with its cooling coil: the bypass and Ao factor of 45 coils at
+rated conditions and the sensible heat ratio at 402 operating points, half of
+which dry the air, agree with OCHRE's functions within 1e-12 (9e-15 seen),
+and the psychrometric functions they add with PsychroLib's (2e-16 seen).
 
 The storage view of the water heater, the vehicle and the battery is compared
 with OCHRE's equivalent battery model at every step of all those runs and in

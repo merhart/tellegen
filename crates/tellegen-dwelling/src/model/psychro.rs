@@ -122,8 +122,10 @@ fn sat_hum_ratio(t_dry_bulb: f64, pressure: f64) -> Result<f64, DwellingError> {
     Ok((0.621945 * sat / (pressure - sat)).max(MIN_HUM_RATIO))
 }
 
-/// `GetHumRatioFromTWetBulb`.
-fn hum_ratio_from_t_wet_bulb(
+/// `GetHumRatioFromTWetBulb`: humidity ratio of air at a dry and a wet bulb
+/// temperature in degrees C and a pressure in Pa. PsychroLib refuses a wet
+/// bulb above the dry bulb; so does the public `hum_ratio_from_t_wet_bulb`.
+fn hum_ratio_from_t_wet_bulb_unchecked(
     t_dry_bulb: f64,
     t_wet_bulb: f64,
     pressure: f64,
@@ -177,7 +179,7 @@ pub fn t_wet_bulb_from_hum_ratio(
     let mut t_wet_bulb = (inf + sup) / 2.0;
     let mut index = 1;
     while sup - inf > TOLERANCE_K {
-        if hum_ratio_from_t_wet_bulb(t_dry_bulb, t_wet_bulb, pressure)? > bounded {
+        if hum_ratio_from_t_wet_bulb_unchecked(t_dry_bulb, t_wet_bulb, pressure)? > bounded {
             sup = t_wet_bulb;
         } else {
             inf = t_wet_bulb;
@@ -189,4 +191,51 @@ pub fn t_wet_bulb_from_hum_ratio(
         index += 1;
     }
     Ok(t_wet_bulb)
+}
+
+/// `GetHumRatioFromTWetBulb`.
+pub fn hum_ratio_from_t_wet_bulb(
+    t_dry_bulb: f64,
+    t_wet_bulb: f64,
+    pressure: f64,
+) -> Result<f64, DwellingError> {
+    if t_wet_bulb > t_dry_bulb {
+        return Err(out_of_range(format!(
+            "wet bulb temperature of {t_wet_bulb} C is above the dry bulb temperature of {t_dry_bulb} C"
+        )));
+    }
+    hum_ratio_from_t_wet_bulb_unchecked(t_dry_bulb, t_wet_bulb, pressure)
+}
+
+/// `GetTDewPointFromHumRatio`: dew point in degrees C.
+pub fn t_dew_point_from_hum_ratio(
+    t_dry_bulb: f64,
+    hum_ratio: f64,
+    pressure: f64,
+) -> Result<f64, DwellingError> {
+    check_hum_ratio(hum_ratio)?;
+    t_dew_point_from_vap_pres(t_dry_bulb, vap_pres_from_hum_ratio(hum_ratio, pressure))
+}
+
+/// `GetMoistAirEnthalpy`: enthalpy of moist air in J per kg of dry air.
+pub fn moist_air_enthalpy(t_dry_bulb: f64, hum_ratio: f64) -> Result<f64, DwellingError> {
+    check_hum_ratio(hum_ratio)?;
+    let bounded = hum_ratio.max(MIN_HUM_RATIO);
+    Ok((1.006 * t_dry_bulb + bounded * (2501. + 1.86 * t_dry_bulb)) * 1000.0)
+}
+
+/// `GetHumRatioFromEnthalpyAndTDryBulb`.
+pub fn hum_ratio_from_enthalpy_and_t_dry_bulb(enthalpy: f64, t_dry_bulb: f64) -> f64 {
+    let hum_ratio = (enthalpy / 1000.0 - 1.006 * t_dry_bulb) / (2501.0 + 1.86 * t_dry_bulb);
+    hum_ratio.max(MIN_HUM_RATIO)
+}
+
+/// `GetTDryBulbFromEnthalpyAndHumRatio`.
+pub fn t_dry_bulb_from_enthalpy_and_hum_ratio(
+    enthalpy: f64,
+    hum_ratio: f64,
+) -> Result<f64, DwellingError> {
+    check_hum_ratio(hum_ratio)?;
+    let bounded = hum_ratio.max(MIN_HUM_RATIO);
+    Ok((enthalpy / 1000.0 - 2501.0 * bounded) / (1.006 + 1.86 * bounded))
 }

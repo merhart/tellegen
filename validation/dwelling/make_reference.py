@@ -57,6 +57,8 @@ from ochre.Models.Humidity import HumidityModel
 from ochre.Models.Envelope import Boundary, Envelope
 from ochre.utils import default_input_path, load_csv, load_hpxml, load_schedule
 import ochre.utils.envelope as envelope_utils
+import ochre.utils.equipment as equipment_utils
+from ochre.utils.units import convert
 
 START = dt.datetime(2018, 1, 1)
 STEP = dt.timedelta(minutes=1)
@@ -2395,6 +2397,87 @@ def case_envelope():
     }
 
 
+def case_coil():
+    """OCHRE's cooling coil functions and the PsychroLib functions they add."""
+
+    def attempt(function, *args):
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                return float(function(*args))
+        except (ValueError, ZeroDivisionError):
+            return None
+
+    air_states = []
+    for t in (-5.0, 4.0, 12.5, 21.0, 26.67, 35.0):
+        for w in (0.0, 0.0008, 0.004, 0.009, 0.0135, 0.02):
+            for pressure in (83000.0, 101325.0):
+                enthalpy = psychrolib.GetMoistAirEnthalpy(t, w)
+                air_states.append(
+                    {
+                        "t": t,
+                        "w": w,
+                        "pressure": pressure,
+                        "enthalpy": float(enthalpy),
+                        "dew_point": attempt(psychrolib.GetTDewPointFromHumRatio, t, w, pressure),
+                        "w_from_enthalpy": float(psychrolib.GetHumRatioFromEnthalpyAndTDryBulb(enthalpy, t)),
+                        "t_from_enthalpy": float(psychrolib.GetTDryBulbFromEnthalpyAndHumRatio(enthalpy, w)),
+                        "w_from_wet_bulb": [
+                            attempt(psychrolib.GetHumRatioFromTWetBulb, t, t - below, pressure)
+                            for below in (0.0, 2.5, 7.0, -1.0)
+                        ],
+                    }
+                )
+
+    # Rated conditions of a cooling coil, as HVAC takes them.
+    rated_db = convert(80, "degF", "degC")
+    rated_wb = convert(67, "degF", "degC")
+    rated_w = psychrolib.GetHumRatioFromTWetBulb(rated_db, rated_wb, 101300.0)
+    capacities = (2.5, 9.186020906666667, 20.903297)  # kW
+    flows_per_kw = (0.0419, 0.062, 0.075)  # m^3/s per kW
+    rated = []
+    for capacity in capacities:
+        for per_kw in flows_per_kw:
+            for shr in (0.65, 0.73, 0.8, 0.9, 1.0):
+                args = (rated_db, rated_w, 101.3, capacity, capacity * per_kw, shr)
+                rated.append(
+                    {
+                        "args": list(args),
+                        "mass_flow_rate": float(equipment_utils.calculate_mass_flow_rate(*args[:3], args[4])),
+                        "bypass_factor": attempt(equipment_utils.coil_bypass_factor, *args),
+                        "ao_factor": attempt(equipment_utils.coil_ao_factor, *args),
+                    }
+                )
+
+    shr_rows = []
+    for capacity in capacities[1:]:
+        for per_kw in flows_per_kw[::2]:
+            flow = capacity * per_kw
+            ao = attempt(equipment_utils.coil_ao_factor, rated_db, rated_w, 101.3, capacity, flow, 0.73)
+            for coil_ao in (10.0, ao):
+                for t in (18.0, 22.0, 25.5, 30.0, 35.0):
+                    for w in (0.002, 0.006, 0.010, 0.014, 0.018):
+                        for pressure in (83.0, 101.325):
+                            args = (t, w, pressure, capacity, flow, coil_ao)
+                            shr_rows.append({"args": list(args), "shr": attempt(equipment_utils.calculate_shr, *args)})
+    # A coil that is off: no capacity and no flow.
+    for t, w in ((21.0, 0.004), (27.0, 0.012)):
+        args = (t, w, 101.325, 0.0, 0.0, 10.0)
+        shr_rows.append({"args": list(args), "shr": attempt(equipment_utils.calculate_shr, *args)})
+
+    return {
+        "meta": meta(
+            "coil",
+            "public",
+            "calculate_mass_flow_rate, coil_bypass_factor, coil_ao_factor and calculate_shr of "
+            "ochre.utils.equipment, and the PsychroLib functions they call beyond those of the humidity "
+            "model. A null marks a state OCHRE or PsychroLib refuses.",
+        ),
+        "air_states": air_states,
+        "rated": rated,
+        "shr": shr_rows,
+    }
+
+
 def case_zip_table():
     return {
         "meta": meta(
@@ -2407,6 +2490,7 @@ def case_zip_table():
 
 
 CASES = [
+    case_coil,
     case_envelope,
     case_envelope_boundaries,
     case_humidity,
