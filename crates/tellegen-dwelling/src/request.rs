@@ -530,6 +530,40 @@ impl Default for PvSpec {
     }
 }
 
+/// An appliance that runs in events, such as OCHRE's "Clothes Washer",
+/// "Clothes Dryer", "Dishwasher" and "Cooking Range". Its runs are the
+/// stretches of power in the schedule column `<name> (kW)`; each draws the
+/// mean power of its stretch. A column `<name> (therms/hour)` extends a run
+/// but, as in OCHRE, no gas use is reported.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct EventLoadSpec {
+    /// The equipment name, which selects the schedule columns and the ZIP
+    /// table row.
+    pub name: String,
+    #[serde(default)]
+    pub zip: ZipChoice,
+    /// OCHRE's "Other Minimum On Time", in seconds.
+    #[serde(default)]
+    pub min_on_s: u64,
+    /// OCHRE's "Other Minimum Off Time", in seconds.
+    #[serde(default)]
+    pub min_off_s: u64,
+}
+
+impl EventLoadSpec {
+    /// An appliance named `name` with OCHRE's defaults.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            zip: ZipChoice::Table,
+            min_on_s: 0,
+            min_off_s: 0,
+        }
+    }
+}
+
 /// One device of a dwelling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -540,6 +574,7 @@ pub enum EquipmentSpec {
     Battery(BatterySpec),
     ElectricVehicle(ElectricVehicleSpec),
     Pv(PvSpec),
+    EventBased(EventLoadSpec),
 }
 
 impl EquipmentSpec {
@@ -550,6 +585,7 @@ impl EquipmentSpec {
             EquipmentSpec::Battery(spec) => &spec.name,
             EquipmentSpec::ElectricVehicle(spec) => &spec.name,
             EquipmentSpec::Pv(spec) => &spec.name,
+            EquipmentSpec::EventBased(spec) => &spec.name,
         }
     }
 }

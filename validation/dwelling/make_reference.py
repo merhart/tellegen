@@ -40,6 +40,7 @@ from ochre.Equipment import (
     Battery,
     ElectricResistanceWaterHeater,
     ElectricVehicle,
+    EventBasedLoad,
     LightingLoad,
     PV,
     ScheduledEV,
@@ -1445,6 +1446,130 @@ def case_pv():
     }
 
 
+def event_load_run(name, equipment, step_s, steps, description, schedule, control=None, dead_grid=None, **kwargs):
+    """Step one OCHRE event-based appliance whose runs come from its schedule."""
+    time_res = dt.timedelta(seconds=step_s)
+    eq = EventBasedLoad(
+        name=equipment,
+        start_time=START,
+        time_res=time_res,
+        duration=time_res * steps,
+        schedule=pd.DataFrame(schedule, index=pd.date_range(START, periods=steps, freq=time_res)),
+        verbosity=9,
+        save_results=False,
+        **ZIP.get(equipment, {}),
+        **kwargs,
+    )
+    warned = []
+    eq.warn = lambda *msg: warned.append(msg)
+    signals = [None] * steps
+    for step, signal in (control or {}).items():
+        signals[step] = signal
+    rows = []
+    for i in range(steps):
+        signal = dict(signals[i]) if signals[i] is not None else None
+        if dead_grid is None:
+            eq.update(control_signal=signal)
+        else:
+            eq.update_inputs()
+            eq.current_schedule["Voltage (-)"] = 0.0 if i in dead_grid else 1.0
+            eq.update_model(signal)
+            eq.update_results()
+        rows.append({**equipment_row(eq), "p_setpoint": float(eq.p_setpoint), "in_event": bool(eq.in_event)})
+    return {
+        "name": name,
+        "description": description,
+        "drive": "public" if dead_grid is None else "injected_voltage",
+        "step_s": step_s,
+        "equipment": equipment,
+        "zip": ZIP.get(equipment),
+        "arguments": kwargs,
+        "schedule": schedule,
+        "control": signals,
+        "dead_grid_steps": sorted(dead_grid) if dead_grid is not None else None,
+        "warnings": len(warned),
+        "outputs": columns(rows),
+    }
+
+
+def runs_schedule(rng, steps, runs):
+    """A power schedule with runs at the given (start, end, low, high), uneven within each."""
+    power = np.zeros(steps)
+    for start, end, low, high in runs:
+        power[start:end] = np.round(rng.uniform(low, high, end - start), 4)
+    return power.tolist()
+
+
+def case_event_loads():
+    rng = np.random.default_rng(100)
+    dryer_runs = [(40, 100, 2.0, 3.2), (130, 180, 2.0, 3.2), (300, 360, 1.0, 3.0), (420, 470, 2.5, 2.6)]
+    gas = np.zeros(300)
+    gas[50:95] = 0.2
+    gas[200:215] = 0.15
+    runs = [
+        event_load_run(
+            "dishwasher", "Dishwasher", 60, 600,
+            "Runs from the schedule, one under way at the start and one cut off by the end of the run.",
+            {"Dishwasher (kW)": runs_schedule(rng, 600, [(0, 12, 0.2, 1.8), (90, 170, 0.1, 1.9), (300, 301, 1.2, 1.3), (560, 600, 0.2, 1.8)])},
+        ),
+        event_load_run(
+            "clothes_dryer_delayed", "Clothes Dryer", 60, 600,
+            "Delays before and during a run, a delay that runs into the next run, a power "
+            "setpoint and a load fraction.",
+            {"Clothes Dryer (kW)": runs_schedule(rng, 600, dryer_runs)},
+            control={
+                5: {},
+                10: {"Delay": 20},
+                30: {"Delay": True},
+                59: {"Delay": 3},
+                70: {"Delay": 5},
+                80: {"P Setpoint": 1.1},
+                90: {"Load Fraction": 0},
+                91: {"Load Fraction": 0},
+                92: {"Load Fraction": 1},
+                150: {"Delay": 60},
+                320: {"P Setpoint": 0.0},
+                330: {"Load Fraction": 1},
+                400: {"Delay": 0},
+                410: {"Delay": 100},
+            },
+        ),
+        event_load_run(
+            "cooking_range_15min", "Cooking Range", 900, 192,
+            "A range, which has no row in the ZIP table, at a fifteen-minute step.",
+            {"Cooking Range (kW)": runs_schedule(rng, 192, [(28, 30, 0.8, 2.4), (48, 50, 1.0, 3.0), (72, 75, 0.5, 2.5), (124, 126, 0.8, 2.4), (168, 171, 0.5, 2.5)])},
+        ),
+        event_load_run(
+            "no_runs", "Clothes Washer", 300, 48,
+            "A schedule without any run.",
+            {"Clothes Washer (kW)": [0.0] * 48},
+        ),
+        event_load_run(
+            "dryer_with_gas", "Clothes Dryer", 60, 300,
+            "A gas schedule beside the electric one extends a run; no gas use is reported.",
+            {
+                "Clothes Dryer (kW)": runs_schedule(rng, 300, [(40, 90, 0.2, 0.4), (200, 210, 0.2, 0.4)]),
+                "Clothes Dryer (therms/hour)": gas.tolist(),
+            },
+        ),
+        event_load_run(
+            "dead_grid_minimum_times", "Clothes Washer", 60, 400,
+            "A dead grid during a run, with minimum on and off times.",
+            {"Clothes Washer (kW)": runs_schedule(rng, 400, [(20, 80, 0.1, 0.6), (120, 126, 0.3, 0.5), (130, 190, 0.1, 0.6), (300, 350, 0.1, 0.6)])},
+            dead_grid=set(range(40, 55)) | set(range(150, 152)) | {310},
+            **{"Other Minimum On Time": 10, "Other Minimum Off Time": 8},
+        ),
+    ]
+    return {
+        "meta": meta(
+            "event_loads",
+            "public",
+            "Event-based appliances with their runs read from the schedule; each run names how it was driven.",
+        ),
+        "runs": runs,
+    }
+
+
 def harness_dwelling(name, steps, step, equipment):
     """A `Dwelling` holding `equipment` and no envelope, built without `Dwelling.__init__`."""
     dwelling = object.__new__(Dwelling)
@@ -1782,6 +1907,7 @@ CASES = [
     case_batteries,
     case_electric_vehicles,
     case_pv,
+    case_event_loads,
     case_zip_table,
     case_scheduled_mels,
     case_scheduled_public_voltage,

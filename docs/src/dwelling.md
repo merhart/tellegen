@@ -30,10 +30,10 @@ Translated so far:
 | `Generator`, `Battery` | `Battery` |
 | `EventBasedLoad`, `ElectricVehicle` with a given `event_schedule` | `ElectricVehicle` |
 | `PV` with a given power schedule | `Pv` |
+| `EventBasedLoad` with runs from the schedule | `EventLoad` |
 
 OCHRE samples a vehicle's parking events from charging data; here the caller
-gives them, and that sampling is not translated. Event-based appliances
-(washer, dryer, dishwasher, range), heat pump and gas water heaters, gas
+gives them, and that sampling is not translated. Heat pump and gas water heaters, gas
 generators, the building envelope and HVAC are not translated yet. Neither is
 duty cycle control of a water heater from outside.
 
@@ -146,6 +146,21 @@ the power from weather with NREL's PVWatts model; that is not translated, so
 the series has to come from measurements or another tool. A battery in the
 same dwelling is told the PV power, which `charge_solar_only` needs.
 
+A washing machine, a dryer, a dishwasher and a cooking range run in events:
+
+```json
+{ "kind": "event_based", "name": "Dishwasher" }
+```
+
+Its runs are the stretches of power in the schedule column
+`Dishwasher (kW)`. OCHRE gives each run one power, the mean over its stretch,
+so a run's energy is kept but not its shape. A delay signal moves the run in
+turn, start and end alike, and can be repeated without limit: a latest
+finishing time is for the controller to keep. A delay does not move the runs
+after it, so a run delayed into the next one shortens or swallows that one.
+Nor does it move the hot water a washer or dishwasher draws, where those
+columns are used: the tank reads them at their scheduled time.
+
 `zip` chooses the device's ZIP data: `"table"` (the default) takes the row of
 OCHRE's ZIP table for the device's name, as an OCHRE dwelling does; `"none"`
 gives no reactive power; `{"custom": {...}}` states the seven values.
@@ -184,7 +199,10 @@ gives no reactive power; `{"custom": {...}}` states the seven values.
   `p_setpoint_kw` (the most to generate, as a negative power),
   `p_curtailment_kw` or `p_curtailment_pct`, `q_setpoint_kvar` or
   `power_factor`, and `inverter_priority`. The curtailment and the reactive
-  power hold for the step; the priority stays as set.
+  power hold for the step; the priority stays as set. An event-based
+  appliance accepts `delay_steps` (ignored once the run has started),
+  `p_setpoint_kw` (the power of the run under way) and a `load_fraction` of
+  0 or 1.
 
 With a dead grid, a dwelling with a battery in self-consumption first tries
 to run on it. If the battery brings the dwelling's net power under 1 W the
@@ -333,6 +351,11 @@ power factor, a schedule of the wrong sign, minimum times and a dead grid.
 Active and reactive power agree within 1e-12 (2e-16 seen). A dwelling with a
 PV system under control and a battery that charges from PV only is compared
 through three outages.
+
+Six event-based appliance runs read their events from the schedule: a run
+under way at the start, one cut off by the end, delays before and during a
+run and into the next one, a gas schedule beside the electric one, minimum
+times and a dead grid. Power agrees within 1e-13 (2e-16 seen).
 
 The storage view of the water heater, the vehicle and the battery is compared
 with OCHRE's equivalent battery model at every step of all those runs and in

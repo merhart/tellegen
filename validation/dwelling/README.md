@@ -76,6 +76,10 @@ OCHRE dependency; it is in `requirements.lock` for this purpose only.
   schedule inputs "EV Max Power (kW)" and "EV Max SOC (-)", but
   `EventBasedLoad.initialize_schedule` replaces the list with the power and
   gas columns, so neither is ever read. The limits work as control signals.
+- **A gas appliance that runs in events reports no gas.** `EventBasedLoad`
+  uses a gas schedule to find its runs but sets only electric power, so a gas
+  dryer or range shows no gas use. `event_loads.json`, run `dryer_with_gas`,
+  records it.
 - **`Equipment.run_zip` uses the coefficients crosswise.** Real power is scaled
   with `Zq, Iq, Pq` and reactive power with `Zp, Ip, Pp`.
   `scheduled_injected_voltage.json` records it.
@@ -125,6 +129,10 @@ warnings must be equal. The largest difference seen is 1e-16.
 The PV systems are compared in `tests/ochre_pv.rs`, with their power given in
 the schedule so that OCHRE does not run PVWatts. Active and reactive power and
 both setpoints must agree within 1e-12; the largest difference seen is 2e-16.
+
+The event-based appliances are compared in `tests/ochre_event_load.rs`; OCHRE
+reads their runs from the power schedule, as its dwelling does, and samples
+nothing. Power must agree within 1e-13; the largest difference seen is 2e-16.
 
 OCHRE's equivalent battery model (`save_ebm_results`) is recorded at every
 step of the water heater, battery and vehicle runs and of the dwelling with a

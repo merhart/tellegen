@@ -14,6 +14,7 @@ use crate::battery::Battery;
 use crate::equipment::{Control, EndUse, EquipmentResult};
 use crate::error::DwellingError;
 use crate::ev::ElectricVehicle;
+use crate::event_load::EventLoad;
 use crate::pv::Pv;
 use crate::request::{DwellingSpec, EquipmentSpec, ModelOptions, TimeGrid, VoltageInput};
 use crate::schedule::ScheduleTable;
@@ -31,6 +32,7 @@ pub enum Device {
     Battery(Box<Battery>),
     ElectricVehicle(Box<ElectricVehicle>),
     Pv(Box<Pv>),
+    EventBased(Box<EventLoad>),
 }
 
 impl Device {
@@ -54,6 +56,8 @@ impl Device {
             EquipmentSpec::Pv(spec) => {
                 Pv::new(spec, time, schedule, options).map(|pv| Device::Pv(Box::new(pv)))
             }
+            EquipmentSpec::EventBased(spec) => EventLoad::new(spec, time, schedule, options)
+                .map(|load| Device::EventBased(Box::new(load))),
         }
     }
 
@@ -64,6 +68,7 @@ impl Device {
             Device::Battery(d) => d.name(),
             Device::ElectricVehicle(d) => d.name(),
             Device::Pv(d) => d.name(),
+            Device::EventBased(d) => d.name(),
         }
     }
 
@@ -74,6 +79,7 @@ impl Device {
             Device::Battery(_) => EndUse::Battery,
             Device::ElectricVehicle(_) => EndUse::Ev,
             Device::Pv(_) => EndUse::Pv,
+            Device::EventBased(_) => EndUse::Other,
         }
     }
 
@@ -83,7 +89,8 @@ impl Device {
             Device::ElectricResistanceWaterHeater(_)
             | Device::Battery(_)
             | Device::ElectricVehicle(_)
-            | Device::Pv(_) => true,
+            | Device::Pv(_)
+            | Device::EventBased(_) => true,
         }
     }
 
@@ -93,7 +100,8 @@ impl Device {
             Device::ElectricResistanceWaterHeater(_)
             | Device::Battery(_)
             | Device::ElectricVehicle(_)
-            | Device::Pv(_) => false,
+            | Device::Pv(_)
+            | Device::EventBased(_) => false,
         }
     }
 
@@ -105,6 +113,7 @@ impl Device {
             Device::Battery(d) => d.result(),
             Device::ElectricVehicle(d) => d.result(),
             Device::Pv(d) => d.result(),
+            Device::EventBased(d) => d.result(),
         }
     }
 
@@ -115,13 +124,14 @@ impl Device {
             Device::Battery(d) => d.update_inputs(None, None),
             Device::ElectricVehicle(d) => d.update_inputs(),
             Device::Pv(d) => d.update_inputs(),
+            Device::EventBased(d) => d.update_inputs(),
         }
     }
 
     /// `Simulator.update_results` for the device.
     fn update_results(&mut self) -> Result<(), DwellingError> {
         match self {
-            Device::Scheduled(_) | Device::Pv(_) => Ok(()),
+            Device::Scheduled(_) | Device::Pv(_) | Device::EventBased(_) => Ok(()),
             Device::ElectricResistanceWaterHeater(d) => d.update_results(),
             Device::Battery(d) => {
                 d.update_results();
@@ -145,6 +155,7 @@ impl Device {
             Device::Battery(d) => d.update_model(voltage, control),
             Device::ElectricVehicle(d) => d.update_model(voltage, control),
             Device::Pv(d) => d.update_model(voltage, control),
+            Device::EventBased(d) => d.update_model(voltage, control),
         }
     }
 
@@ -155,6 +166,7 @@ impl Device {
             Device::Battery(d) => d.take_warnings(),
             Device::ElectricVehicle(d) => d.take_warnings(),
             Device::Pv(d) => d.take_warnings(),
+            Device::EventBased(d) => d.take_warnings(),
         }
     }
 }

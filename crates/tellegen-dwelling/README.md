@@ -40,12 +40,13 @@ Translated so far:
 - the PV system: a given power series behind an inverter, with clipping at
   its rating, curtailment, reactive power by setpoint or power factor and
   the three inverter priorities. In a dwelling a battery sees its power.
+- event-based appliances (washer, dryer, dishwasher, range): runs read from
+  the power schedule, each at its mean power, with a delay signal.
 - the equivalent battery model: every device that stores energy also
   reports itself as a battery (energy, range, maximum power, efficiency,
   baseline power), so a controller can treat them alike.
 
-Not translated yet: event-based appliances, OCHRE's sampling of vehicle
-parking events, the conversion of weather into PV power, heat pump and gas
+Not translated yet: OCHRE's sampling of vehicle parking events, the conversion of weather into PV power, heat pump and gas
 water heaters, duty cycle control, PV, gas generators, the envelope and HVAC.
 
 ```rust

@@ -31,8 +31,9 @@
 //! ([`model::StratifiedWaterModel`]), the electric resistance water heater
 //! with its thermostat and ideal-capacity control, the battery with
 //! self-consumption, state of charge limits and capacity fade, the electric
-//! vehicle that charges during parking events the caller gives, and the PV
-//! system behind its inverter, with its power given.
+//! vehicle that charges during parking events the caller gives, the PV
+//! system behind its inverter, with its power given, and the appliances
+//! that run in events read from their schedule.
 //!
 //! # For a controller
 //!
@@ -90,6 +91,7 @@ pub mod dwelling;
 pub mod equipment;
 pub mod error;
 pub mod ev;
+pub mod event_load;
 pub mod model;
 pub mod pv;
 pub mod request;
@@ -103,11 +105,12 @@ pub use dwelling::{Device, Dwelling, StepInputs, StepResult, Warning};
 pub use equipment::{Control, EndUse, EquipmentResult, EquivalentBattery, InverterPriority};
 pub use error::DwellingError;
 pub use ev::ElectricVehicle;
+pub use event_load::EventLoad;
 pub use pv::Pv;
 pub use request::{
     BatteryEfficiency, BatterySpec, ChargingLevel, DwellingSpec, ElectricResistanceWaterHeaterSpec,
-    ElectricVehicleSpec, EquipmentSpec, ModelOptions, ParkingEvent, PvSpec, ScheduledLoadSpec,
-    TimeGrid, VehicleType, VoltageInput, WaterTankSpec, ZipChoice,
+    ElectricVehicleSpec, EquipmentSpec, EventLoadSpec, ModelOptions, ParkingEvent, PvSpec,
+    ScheduledLoadSpec, TimeGrid, VehicleType, VoltageInput, WaterTankSpec, ZipChoice,
 };
 pub use schedule::ScheduleTable;
 pub use scheduled::ScheduledLoad;
