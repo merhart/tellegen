@@ -35,7 +35,13 @@ import pandas as pd
 
 import ochre
 from ochre import Dwelling, Simulator
-from ochre.Equipment import ALL_END_USES, ElectricResistanceWaterHeater, LightingLoad, ScheduledLoad
+from ochre.Equipment import (
+    ALL_END_USES,
+    Battery,
+    ElectricResistanceWaterHeater,
+    LightingLoad,
+    ScheduledLoad,
+)
 from ochre.Models import OneNodeWaterModel, RCModel, StratifiedWaterModel, TwoNodeWaterModel
 from ochre.utils import load_csv
 
@@ -916,6 +922,179 @@ def case_water_heaters():
     }
 
 
+def battery_row(eq):
+    """One battery after `update`."""
+    return {
+        **equipment_row(eq),
+        "power_setpoint": float(eq.power_setpoint),
+        "power_input": float(eq.power_input),
+        "efficiency": float(eq.efficiency),
+        "soc": float(eq.soc),
+        "capacity_kwh": float(eq.capacity_kwh),
+        "capacity_kwh_nominal": float(eq.capacity_kwh_nominal),
+        "degradation_states": None if eq.degradation_states is None else [float(q) for q in eq.degradation_states],
+        "sensible_gain": float(eq.sensible_gain),
+        "temperature": None if eq.thermal_model is None else float(eq.thermal_model.states[0]),
+    }
+
+
+def power_blocks(rng, steps, low, high, idle=0.25):
+    """A power schedule in blocks: charging, discharging or idle."""
+    power = np.zeros(steps)
+    i = 0
+    while i < steps:
+        length = int(rng.integers(2, 12))
+        if rng.uniform() > idle:
+            power[i : i + length] = np.round(rng.uniform(low, high), 3)
+        i += length
+    return power
+
+
+def battery_run(
+    name, seed, step_s, steps, description, schedule=None, net_power=None, pv_power=None,
+    control_keys=None, dead_grid=None, **kwargs,
+):
+    """Step one OCHRE battery.
+
+    `schedule` holds its schedule columns. `net_power` and `pv_power` are given
+    at every step as schedule inputs, as a dwelling gives them.
+    """
+    rng = np.random.default_rng(seed + 1000)
+    time_res = dt.timedelta(seconds=step_s)
+    index = pd.date_range(START, periods=steps, freq=time_res)
+    control = control_series(rng, steps, control_keys) if control_keys else None
+    if control:
+        for signal in control:
+            if signal and "Self Consumption Mode" in signal:
+                signal["Self Consumption Mode"] = bool(signal["Self Consumption Mode"] > 0.5)
+    eq = Battery(
+        start_time=START,
+        time_res=time_res,
+        duration=time_res * steps,
+        schedule=pd.DataFrame(schedule, index=index) if schedule else None,
+        verbosity=9,
+        save_results=False,
+        **kwargs,
+    )
+    warned = []
+    eq.warn = lambda *msg: warned.append(msg)
+    rows = []
+    for i in range(steps):
+        inputs = {}
+        if net_power is not None:
+            inputs["net_power"] = net_power[i]
+        if pv_power is not None:
+            inputs["pv_power"] = pv_power[i]
+        signal = dict(control[i]) if control and control[i] is not None else None
+        if dead_grid is None:
+            eq.update(control_signal=signal, schedule_inputs=inputs)
+        else:
+            eq.update_inputs(inputs)
+            eq.current_schedule["Voltage (-)"] = 0.0 if i in dead_grid else 1.0
+            eq.update_model(signal)
+            eq.update_results()
+        rows.append(battery_row(eq))
+    return {
+        "name": name,
+        "description": description,
+        "drive": "public" if dead_grid is None else "injected_voltage",
+        "step_s": step_s,
+        "arguments": kwargs,
+        "schedule": schedule,
+        "net_power": net_power,
+        "pv_power": pv_power,
+        "control": control,
+        "dead_grid_steps": sorted(dead_grid) if dead_grid is not None else None,
+        "warnings": len(warned),
+        "outputs": columns(rows),
+    }
+
+
+def case_batteries():
+    rng = np.random.default_rng(50)
+    quarter = power_blocks(rng, 200, -7.0, 7.0).tolist()
+    soc_target = np.round(0.5 + 0.4 * np.sin(np.arange(200) / 9.0) + rng.uniform(-0.05, 0.05, 200), 4)
+    net_5min = np.round(rng.uniform(-4.0, 4.0, 320) + 2.0 * np.sin(np.arange(320) / 30.0), 3).tolist()
+    pv_5min = (-np.round(np.clip(3.0 * np.sin(np.arange(320) / 50.0), 0, None), 3)).tolist()
+    limits = {
+        "Battery Max Import Limit (kW)": np.repeat(np.round(rng.uniform(0.0, 2.0, 32), 2), 10).tolist(),
+        "Battery Max Export Limit (kW)": np.repeat(np.round(rng.uniform(0.0, 1.5, 32), 2), 10).tolist(),
+        "Battery Min SOC (-)": np.repeat(np.round(rng.uniform(0.15, 0.4, 32), 2), 10).tolist(),
+        "Battery Max SOC (-)": np.repeat(np.round(rng.uniform(0.6, 0.95, 32), 2), 10).tolist(),
+    }
+    mild = power_blocks(rng, 300, -2.5, 2.5, idle=0.1).tolist()
+    minute = power_blocks(rng, 300, -6.0, 6.0).tolist()
+    runs = [
+        battery_run(
+            "scheduled_power", 51, 900, 200,
+            "OCHRE's default battery on a power schedule that runs into its power and state of "
+            "charge limits, over two midnights.",
+            schedule={"Battery Electric Power (kW)": quarter},
+        ),
+        battery_run(
+            "scheduled_soc", 52, 900, 200,
+            "A state of charge schedule, with no power schedule.",
+            schedule={"Battery SOC (-)": soc_target.tolist()},
+            capacity_kwh=13.5,
+        ),
+        battery_run(
+            "self_consumption", 53, 300, 320,
+            "Self-consumption of the net power within fixed import and export limits.",
+            net_power=net_5min,
+            self_consumption_mode=True, import_limit=0.5, export_limit=0.2, capacity=7.0, soc_init=0.3,
+        ),
+        battery_run(
+            "self_consumption_scheduled_limits", 54, 300, 320,
+            "Self-consumption with scheduled limits, charging from PV only.",
+            schedule=limits, net_power=net_5min, pv_power=pv_5min,
+            self_consumption_mode=True, charge_solar_only=True,
+        ),
+        battery_run(
+            "constant_efficiency", 55, 60, 300,
+            "Constant charge and discharge efficiencies, with self-discharge.",
+            schedule={"Battery Electric Power (kW)": mild},
+            efficiency_type="constant", discharge_pct=0.5, efficiency=0.95, efficiency_charge=0.96,
+        ),
+        battery_run(
+            "thermal_model", 56, 900, 200,
+            "The thermal model enabled: capacity follows the battery temperature.",
+            schedule={"Battery Electric Power (kW)": quarter, "Zone Temperature (C)": [21.0] * 200},
+            zone_name="Indoor", **{"Initial Battery Temperature (C)": 27.5},
+        ),
+        battery_run(
+            "external_control", 57, 300, 320,
+            "External power and state of charge setpoints, limits and the self-consumption switch.",
+            net_power=net_5min,
+            control_keys={
+                "P Setpoint": (-6.0, 6.0),
+                "SOC": (0.1, 1.0),
+                "Min SOC": (0.15, 0.4),
+                "Max SOC": (0.6, 0.95),
+                "Self Consumption Mode": (0.0, 1.0),
+                "Max Import Limit": (0.0, 2.0),
+                "Max Export Limit": (0.0, 1.5),
+            },
+        ),
+        battery_run(
+            "no_degradation_minimum_times", 58, 60, 300,
+            "Degradation off, with minimum on and off times.",
+            schedule={"Battery Electric Power (kW)": minute},
+            enable_degradation=False,
+            **{"Battery Minimum On Time": 6, "Battery Minimum Off Time": 4},
+        ),
+        battery_run(
+            "dead_grid", 59, 300, 200,
+            "A voltage of zero switches the battery off.",
+            net_power=net_5min[:200], self_consumption_mode=True,
+            dead_grid=set(range(30, 50)) | {120},
+        ),
+    ]
+    return {
+        "meta": meta("batteries", "public", "Batteries; each run names how it was driven."),
+        "runs": runs,
+    }
+
+
 def harness_dwelling(name, steps, step, equipment):
     """A `Dwelling` holding `equipment` and no envelope, built without `Dwelling.__init__`."""
     dwelling = object.__new__(Dwelling)
@@ -1041,6 +1220,99 @@ def case_dwelling_harness_water_heater():
     }
 
 
+def case_dwelling_harness_battery():
+    steps = 288
+    step = dt.timedelta(minutes=5)
+    name = "harness"
+    rng = np.random.default_rng(61)
+    schedule = water_schedule(rng, steps, 300, 9.0, 6.0)
+    for column, high in [("MELs (kW)", 1.5), ("Indoor Lighting (kW)", 0.5)]:
+        values = np.round(rng.uniform(0.0, high, steps), 4)
+        values[rng.uniform(size=steps) < 0.15] = 0.0
+        schedule[column] = values.tolist()
+
+    # Three outages. The battery carries the house through some steps and not others.
+    voltage = [1.0] * steps
+    for i in list(range(8, 14)) + list(range(20, 100)) + list(range(150, 170)):
+        voltage[i] = 0.0
+    voltage = [None if v and rng.uniform() < 0.1 else v for v in voltage]
+    indoor = np.round(20.0 + 1.5 * np.sin(np.arange(steps) / 40.0), 3).tolist()
+
+    # A minimum state of charge or an import limit given once stays in force and
+    # would keep the battery from carrying the house, so neither is given here.
+    battery_signals = control_series(
+        rng, steps, {"P Setpoint": (-3.0, 3.0), "Max Export Limit": (0.0, 1.0)}
+    )
+    control = []
+    for i, signal in enumerate(battery_signals):
+        # Leave the battery to itself during the outages and most of the time.
+        if signal and voltage[i] != 0.0 and rng.uniform() < 0.3:
+            control.append({"Battery": signal})
+        else:
+            control.append(None if rng.uniform() < 0.5 else {})
+
+    index = pd.date_range(START, periods=steps, freq=step)
+    common = dict(
+        main_sim_name=name,
+        start_time=START,
+        time_res=step,
+        duration=step * steps,
+        schedule=pd.DataFrame(schedule, index=index),
+        verbosity=9,
+        save_results=False,
+    )
+    properties = {
+        "Tank Volume (L)": 189.27,
+        "Tank Height (m)": 1.22,
+        "UA (W/K)": 2.1,
+        "Setpoint Temperature (C)": 51.67,
+        # Small elements, so the battery's 5 kW can carry the whole house.
+        "Capacity (W)": 2000.0,
+    }
+    battery_arguments = {"self_consumption_mode": True, "capacity_kwh": 13.5, "soc_init": 0.6}
+    equipment = [
+        ScheduledLoad(name="MELs", **common, **ZIP["MELs"]),
+        ElectricResistanceWaterHeater(**common, **ZIP[WATER_HEATER], **properties),
+        LightingLoad(name="Indoor Lighting", **common),
+        # A dwelling moves its battery to the end of the update order.
+        Battery(**common, **battery_arguments),
+    ]
+    dwelling = harness_dwelling(name, steps, step, equipment)
+    battery = equipment[3]
+    warned = []
+    for eq in (equipment[1], equipment[1].model, battery):
+        eq.warn = lambda *msg: warned.append(msg)
+
+    rows, battery_rows = [], []
+    for i in range(steps):
+        inputs = {"Indoor Temperature (C)": indoor[i]}
+        if voltage[i] is not None:
+            inputs["Voltage (-)"] = voltage[i]
+        signal = None if control[i] is None else {k: dict(v) for k, v in control[i].items()}
+        results = dwelling.update(control_signal=signal, schedule_inputs=inputs)
+        rows.append({k: plain(v) for k, v in results.items() if k != "Time"})
+        battery_rows.append(battery_row(battery))
+
+    return {
+        "meta": meta(
+            "dwelling_harness_battery",
+            "dwelling_harness",
+            "OCHRE's Dwelling update methods over two scheduled loads, a water heater and a battery "
+            "in self-consumption, through one outage the battery carries and one that outlasts it.",
+        ),
+        "time": {"step_s": 300, "steps": steps},
+        "equipment_order": [eq.name for eq in equipment],
+        "water_heater_properties": properties,
+        "battery_arguments": battery_arguments,
+        "schedule": schedule,
+        "voltage": voltage,
+        "indoor_temperature": indoor,
+        "control": control,
+        "warnings": len(warned),
+        "outputs": {"dwelling": columns(rows), "battery": columns(battery_rows)},
+    }
+
+
 def case_zip_table():
     return {
         "meta": meta(
@@ -1056,6 +1328,7 @@ CASES = [
     case_rc_models,
     case_water_tanks,
     case_water_heaters,
+    case_batteries,
     case_zip_table,
     case_scheduled_mels,
     case_scheduled_public_voltage,
@@ -1064,6 +1337,7 @@ CASES = [
     case_scheduled_control,
     case_dwelling_harness,
     case_dwelling_harness_water_heater,
+    case_dwelling_harness_battery,
 ]
 
 

@@ -140,10 +140,15 @@ software is MIT licensed.
 ## Dwelling Load Models and Reference Data
 
 The dwelling load models (`crates/tellegen-dwelling`) translate the equipment
-base, the scheduled loads, the dwelling update and the ZIP parameter table of
+base, the scheduled loads, the water tank and water heater, the battery, the
+state-space and RC models, the dwelling update and the ZIP parameter table of
 [OCHRE](https://github.com/NREL/OCHRE) 0.9.2 into Rust. OCHRE is BSD 3-Clause
 licensed, Copyright (c) 2020 Alliance for Sustainable Energy, LLC
 (`crates/tellegen-dwelling/licenses/OCHRE-LICENSE`, shipped with the crate).
+The cycle counting of the battery's degradation step translates
+`extract_cycles` of [rainflow](https://github.com/iamlikeme/rainflow) 3.3.0,
+MIT licensed, Copyright (c) 2018 Piotr Janiszewski
+(`crates/tellegen-dwelling/licenses/rainflow-LICENSE`).
 The ZIP table cites its sources per row in OCHRE's `ZIP Parameters.csv`. The
 files under `crates/tellegen-dwelling/tests/data/ochre` hold output of OCHRE
 runs; they are test data and are not compiled into any tellegen artifact.

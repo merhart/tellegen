@@ -41,6 +41,7 @@ fn dwelling(reference: &Value) -> Dwelling {
             step_s: 60,
             steps: usize::try_from(reference["time"]["steps"].as_u64().expect("steps"))
                 .expect("usize"),
+            start_second_of_day: 0,
         },
         equipment,
         options: ModelOptions::default(),
@@ -202,6 +203,7 @@ fn voltage_to_equipment_leaves_ochre() {
             time: TimeGrid {
                 step_s: 60,
                 steps: voltage.len(),
+                start_second_of_day: 0,
             },
             equipment: vec![EquipmentSpec::Scheduled(ScheduledLoadSpec::new(
                 name,
@@ -276,7 +278,7 @@ fn a_dwelling_with_a_water_heater_matches_ochre() {
         .collect();
     let spec = DwellingSpec {
         name: "harness".to_owned(),
-        time: TimeGrid { step_s: 60, steps },
+        time: TimeGrid::new(60, steps),
         equipment,
         options: ModelOptions::default(),
     };
@@ -378,6 +380,7 @@ fn a_dwelling_with_a_water_heater_matches_ochre() {
                         deviation.check(tank.temperatures()[i], *t, "tank temperature", step);
                     }
                 }
+                Device::Battery(_) => unreachable!("this dwelling has no battery"),
                 Device::Scheduled(load) => {
                     let rows = &reference["outputs"]["loads"][load.name()];
                     let expected = rows["electric_kw"][step].as_f64().expect("power");
@@ -394,4 +397,183 @@ fn a_dwelling_with_a_water_heater_matches_ochre() {
     assert_eq!(shed, 17);
     assert_eq!(reference["warnings"], 0);
     deviation.report("dwelling_harness_water_heater");
+}
+
+/// A dwelling whose battery follows its net power: through grid outages it
+/// carries the house while it can, and when it runs out the dwelling sheds
+/// its electric load.
+#[test]
+fn a_dwelling_with_a_battery_matches_ochre_through_outages() {
+    use tellegen_dwelling::{BatterySpec, ElectricResistanceWaterHeaterSpec, WaterTankSpec};
+
+    let reference = parse(include_str!("data/ochre/dwelling_harness_battery.json"));
+    assert_eq!(reference["meta"]["drive"], "dwelling_harness");
+    let steps =
+        usize::try_from(reference["time"]["steps"].as_u64().expect("steps")).expect("usize");
+    let step_s = u32::try_from(reference["time"]["step_s"].as_u64().expect("step_s")).expect("u32");
+    let properties = &reference["water_heater_properties"];
+    let property = |key: &str| properties[key].as_f64().expect("a property");
+    let mut heater = ElectricResistanceWaterHeaterSpec::new(
+        WaterTankSpec {
+            volume_l: property("Tank Volume (L)"),
+            height_m: property("Tank Height (m)"),
+            ua_w_per_k: Some(property("UA (W/K)")),
+            heat_transfer_coefficient_w_per_m2_k: None,
+            nodes: 2,
+            initial_temperature_c: None,
+            mixed_delivery_temperature_c: None,
+        },
+        property("Setpoint Temperature (C)"),
+    );
+    heater.capacity_w = property("Capacity (W)");
+    let arguments = &reference["battery_arguments"];
+    let battery = BatterySpec {
+        self_consumption_mode: arguments["self_consumption_mode"]
+            .as_bool()
+            .expect("a flag"),
+        capacity_kwh: arguments["capacity_kwh"].as_f64().expect("capacity"),
+        soc_init: arguments["soc_init"].as_f64().expect("soc"),
+        ..BatterySpec::default()
+    };
+    // The battery is listed first here; the dwelling must still update it last.
+    let mut equipment = vec![EquipmentSpec::Battery(battery)];
+    for name in strings(&reference["equipment_order"]) {
+        match name {
+            "MELs" => equipment.push(EquipmentSpec::Scheduled(ScheduledLoadSpec::new(
+                name,
+                EndUse::Other,
+            ))),
+            "Indoor Lighting" => equipment.push(EquipmentSpec::Scheduled(ScheduledLoadSpec::new(
+                name,
+                EndUse::Lighting,
+            ))),
+            "Electric Resistance Water Heater" => {
+                equipment.push(EquipmentSpec::ElectricResistanceWaterHeater(heater.clone()));
+            }
+            "Battery" => {}
+            other => panic!("unknown equipment {other}"),
+        }
+    }
+    let spec = DwellingSpec {
+        name: "harness".to_owned(),
+        time: TimeGrid::new(step_s, steps),
+        equipment,
+        options: ModelOptions::default(),
+    };
+    let mut schedule = ScheduleTable::new();
+    for (name, values) in reference["schedule"].as_object().expect("schedule") {
+        schedule.insert(name.clone(), numbers(values));
+    }
+    let mut dwelling = Dwelling::new(&spec, &schedule).expect("the dwelling builds");
+    let order: Vec<&str> = dwelling.equipment().iter().map(Device::name).collect();
+    assert_eq!(order, strings(&reference["equipment_order"]));
+
+    let out = &reference["outputs"]["dwelling"];
+    let column = |name: &str| numbers(&out[name]);
+    let total_p = column("Total Electric Power (kW)");
+    let total_q = column("Total Reactive Power (kVAR)");
+    let end_use_p = [
+        (EndUse::Battery, column("Battery Electric Power (kW)")),
+        (
+            EndUse::WaterHeating,
+            column("Water Heating Electric Power (kW)"),
+        ),
+        (EndUse::Other, column("Other Electric Power (kW)")),
+        (EndUse::Lighting, column("Lighting Electric Power (kW)")),
+    ];
+    let battery_out = &reference["outputs"]["battery"];
+    let battery_column = |name: &str| numbers(&battery_out[name]);
+    let battery_mode = strings(&battery_out["mode"]);
+    let battery_time = battery_column("time_in_mode_s");
+    let setpoint = battery_column("power_setpoint");
+    let power_input = battery_column("power_input");
+    let efficiency = battery_column("efficiency");
+    let soc = battery_column("soc");
+    let capacity = battery_column("capacity_kwh");
+    let indoor = numbers(&reference["indoor_temperature"]);
+
+    let mut deviation = Deviation::within(1e-10);
+    let (mut carried, mut shed) = (0, 0);
+    for step in 0..steps {
+        let mut step_inputs = inputs(&reference, step);
+        step_inputs.indoor_temperature_c = Some(indoor[step]);
+        let result = dwelling.step(&step_inputs).expect("a step");
+        assert!(result.warnings.is_empty());
+        deviation.check(
+            result.electric_kw,
+            total_p[step],
+            "total electric power",
+            step,
+        );
+        deviation.check(
+            result.reactive_kvar,
+            total_q[step],
+            "total reactive power",
+            step,
+        );
+        for (end_use, expected) in &end_use_p {
+            let what = end_use.name();
+            deviation.check(
+                result.end_use_electric_kw(*end_use),
+                expected[step],
+                what,
+                step,
+            );
+        }
+        let Some(Device::Battery(battery)) = dwelling.equipment().last() else {
+            panic!("the battery is last");
+        };
+        let row = result.equipment.last().expect("a battery row");
+        assert_eq!(row.mode, battery_mode[step], "battery mode at step {step}");
+        #[allow(clippy::cast_precision_loss)]
+        let seconds = battery.time_in_mode_s() as f64;
+        assert_eq!(
+            seconds, battery_time[step],
+            "battery time in mode at step {step}"
+        );
+        deviation.check(
+            battery.power_setpoint_kw(),
+            setpoint[step],
+            "battery setpoint",
+            step,
+        );
+        deviation.check(
+            battery.power_input_kw(),
+            power_input[step],
+            "battery input",
+            step,
+        );
+        deviation.check(
+            battery.efficiency(),
+            efficiency[step],
+            "battery efficiency",
+            step,
+        );
+        deviation.check(battery.soc(), soc[step], "state of charge", step);
+        deviation.check(
+            battery.capacity_kwh(),
+            capacity[step],
+            "battery capacity",
+            step,
+        );
+        for (q, expected) in battery
+            .degradation_states()
+            .expect("degradation is on")
+            .iter()
+            .zip(numbers(&battery_out["degradation_states"][step]))
+        {
+            deviation.check(*q, expected, "degradation state", step);
+        }
+        if result.voltage_pu == 0.0 {
+            // Islanded: the battery covers the house exactly, or all is off.
+            assert!(result.electric_kw.abs() < 0.001);
+            if row.electric_kw == 0.0 {
+                shed += 1;
+            } else {
+                carried += 1;
+            }
+        }
+    }
+    assert_eq!((carried, shed), (45, 61));
+    deviation.report("dwelling_harness_battery");
 }

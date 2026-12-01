@@ -65,6 +65,13 @@ OCHRE dependency; it is in `requirements.lock` for this purpose only.
   step OCHRE's `B` is 1e-13 from exact, where its `A` is exact to the last
   bit. The effect on a temperature is far below anything measurable.
   `rc_models.json` records it.
+- **A battery's thermal model gets no inputs.** `Battery.calculate_power_and_heat`
+  returns the zone temperature and the battery's heat under the keys `T_AMB`
+  and `H_BATT`, but `Simulator.update_model` looks its sub-models up by name
+  and finds nothing for "Battery Temperature". The thermal model therefore
+  runs with both inputs at zero and the battery cools toward 0 degrees C.
+  Only a battery with a zone has a thermal model; the default has none.
+  `batteries.json`, run `thermal_model`, records it.
 - **`Equipment.run_zip` uses the coefficients crosswise.** Real power is scaled
   with `Zq, Iq, Pq` and reactive power with `Zp, Ip, Pp`.
   `scheduled_injected_voltage.json` records it.
@@ -98,3 +105,9 @@ dwelling, in `tests/ochre_dwelling.rs`. Modes, the time in each mode and the
 number of warnings must be equal; temperatures, duty cycles and power must
 agree within 1e-10 and heat flows within 1e-8. The largest differences seen
 are 7e-12 and 3e-11.
+
+The batteries are compared in `tests/ochre_battery.rs` and, inside a dwelling
+with grid outages, in `tests/ochre_dwelling.rs`. Every quantity must agree
+within 1e-10: power, setpoint, efficiency, state of charge, capacity, the
+three degradation states and temperature. The largest difference seen is
+2e-14.

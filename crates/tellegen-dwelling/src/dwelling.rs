@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crate::battery::Battery;
 use crate::equipment::{Control, EndUse, EquipmentResult};
 use crate::error::DwellingError;
 use crate::request::{DwellingSpec, EquipmentSpec, ModelOptions, TimeGrid, VoltageInput};
@@ -25,6 +26,7 @@ const ISLAND_BALANCE_KW: f64 = 0.001;
 pub enum Device {
     Scheduled(Box<ScheduledLoad>),
     ElectricResistanceWaterHeater(Box<ElectricResistanceWaterHeater>),
+    Battery(Box<Battery>),
 }
 
 impl Device {
@@ -41,6 +43,8 @@ impl Device {
                 ElectricResistanceWaterHeater::new(spec, time, schedule, options)
                     .map(|heater| Device::ElectricResistanceWaterHeater(Box::new(heater)))
             }
+            EquipmentSpec::Battery(spec) => Battery::new(spec, time, schedule, options)
+                .map(|battery| Device::Battery(Box::new(battery))),
         }
     }
 
@@ -48,6 +52,7 @@ impl Device {
         match self {
             Device::Scheduled(d) => d.name(),
             Device::ElectricResistanceWaterHeater(d) => d.name(),
+            Device::Battery(d) => d.name(),
         }
     }
 
@@ -55,20 +60,21 @@ impl Device {
         match self {
             Device::Scheduled(d) => d.end_use(),
             Device::ElectricResistanceWaterHeater(_) => EndUse::WaterHeating,
+            Device::Battery(_) => EndUse::Battery,
         }
     }
 
     pub fn is_electric(&self) -> bool {
         match self {
             Device::Scheduled(d) => d.is_electric(),
-            Device::ElectricResistanceWaterHeater(_) => true,
+            Device::ElectricResistanceWaterHeater(_) | Device::Battery(_) => true,
         }
     }
 
     pub fn is_gas(&self) -> bool {
         match self {
             Device::Scheduled(d) => d.is_gas(),
-            Device::ElectricResistanceWaterHeater(_) => false,
+            Device::ElectricResistanceWaterHeater(_) | Device::Battery(_) => false,
         }
     }
 
@@ -77,6 +83,7 @@ impl Device {
         match self {
             Device::Scheduled(d) => d.result(),
             Device::ElectricResistanceWaterHeater(d) => d.result(),
+            Device::Battery(d) => d.result(),
         }
     }
 
@@ -84,6 +91,7 @@ impl Device {
         match self {
             Device::Scheduled(d) => d.update_inputs(),
             Device::ElectricResistanceWaterHeater(d) => d.update_inputs(indoor_temperature_c),
+            Device::Battery(d) => d.update_inputs(None, None),
         }
     }
 
@@ -92,6 +100,10 @@ impl Device {
         match self {
             Device::Scheduled(_) => Ok(()),
             Device::ElectricResistanceWaterHeater(d) => d.update_results(),
+            Device::Battery(d) => {
+                d.update_results();
+                Ok(())
+            }
         }
     }
 
@@ -103,6 +115,7 @@ impl Device {
         match self {
             Device::Scheduled(d) => d.update_model(voltage, control),
             Device::ElectricResistanceWaterHeater(d) => d.update_model(voltage, control),
+            Device::Battery(d) => d.update_model(voltage, control),
         }
     }
 
@@ -110,6 +123,7 @@ impl Device {
         match self {
             Device::Scheduled(d) => d.take_warnings(),
             Device::ElectricResistanceWaterHeater(d) => d.take_warnings(),
+            Device::Battery(d) => d.take_warnings(),
         }
     }
 }
@@ -213,11 +227,14 @@ impl Dwelling {
     /// holds a column for every scheduled quantity.
     pub fn new(spec: &DwellingSpec, schedule: &ScheduleTable) -> Result<Self, DwellingError> {
         spec.validate()?;
-        let equipment = spec
+        let mut equipment = spec
             .equipment
             .iter()
             .map(|e| Device::new(e, &spec.time, schedule, &spec.options))
             .collect::<Result<Vec<_>, _>>()?;
+        // A battery follows the dwelling's power, so it updates after
+        // everything else; the order is otherwise as given.
+        equipment.sort_by_key(|device| matches!(device, Device::Battery(_)));
         Ok(Self {
             name: spec.name.clone(),
             time: spec.time,
@@ -329,6 +346,11 @@ impl Dwelling {
     /// `Simulator.update_model` with `Dwelling.finish_sub_update`.
     fn update_devices(&mut self, signals: &BTreeMap<String, Control>) -> Result<(), DwellingError> {
         for (device, voltage) in self.equipment.iter_mut().zip(&self.device_voltage) {
+            if let Device::Battery(battery) = device {
+                // `Dwelling.start_sub_update`: the power of the devices
+                // updated so far, and the PV power. No PV model exists yet.
+                battery.set_dwelling_power(self.total_p_kw, 0.0);
+            }
             device.update_model(*voltage, signals.get(device.name()))?;
             let result = device.result();
             self.total_p_kw += result.electric_kw;

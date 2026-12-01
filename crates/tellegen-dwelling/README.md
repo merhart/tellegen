@@ -27,8 +27,13 @@ Translated so far:
   ideal capacity at longer time steps, scheduled and external setpoint,
   deadband and maximum power.
 
+- the battery: scheduled power or state of charge, self-consumption of the
+  dwelling's net power, external setpoints, an efficiency that depends on
+  power, and capacity fade with rainflow cycle counting. In a dwelling it
+  carries the house through a grid outage while it can.
+
 Not translated yet: event-based loads, electric vehicles, heat pump and gas
-water heaters, duty cycle control, batteries, PV, the envelope and HVAC.
+water heaters, duty cycle control, PV, gas generators, the envelope and HVAC.
 
 ```rust
 use tellegen_dwelling::{Dwelling, DwellingSpec, ScheduleTable, StepInputs};

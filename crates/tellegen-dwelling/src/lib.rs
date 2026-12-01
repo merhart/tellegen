@@ -26,8 +26,9 @@
 //! update with its handling of a dead grid and of control signals, and the
 //! state-space and RC network models ([`model`]) that battery temperature
 //! and the envelope are built from, the stratified water tank
-//! ([`model::StratifiedWaterModel`]) and the electric resistance water
-//! heater with its thermostat and ideal-capacity control.
+//! ([`model::StratifiedWaterModel`]), the electric resistance water heater
+//! with its thermostat and ideal-capacity control, and the battery with
+//! self-consumption, state of charge limits and capacity fade.
 //!
 //! # Where the default follows OCHRE and where you can leave it
 //!
@@ -72,6 +73,7 @@
 //! # Ok::<(), tellegen_dwelling::DwellingError>(())
 //! ```
 
+pub mod battery;
 pub mod dwelling;
 pub mod equipment;
 pub mod error;
@@ -82,12 +84,13 @@ pub mod scheduled;
 pub mod water_heater;
 pub mod zip;
 
+pub use battery::Battery;
 pub use dwelling::{Device, Dwelling, StepInputs, StepResult, Warning};
 pub use equipment::{Control, EndUse, EquipmentResult};
 pub use error::DwellingError;
 pub use request::{
-    DwellingSpec, ElectricResistanceWaterHeaterSpec, EquipmentSpec, ModelOptions,
-    ScheduledLoadSpec, TimeGrid, VoltageInput, WaterTankSpec, ZipChoice,
+    BatteryEfficiency, BatterySpec, DwellingSpec, ElectricResistanceWaterHeaterSpec, EquipmentSpec,
+    ModelOptions, ScheduledLoadSpec, TimeGrid, VoltageInput, WaterTankSpec, ZipChoice,
 };
 pub use schedule::ScheduleTable;
 pub use scheduled::ScheduledLoad;

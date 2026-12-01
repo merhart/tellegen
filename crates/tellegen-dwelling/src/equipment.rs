@@ -15,6 +15,7 @@ use crate::zip::{run_zip, ZipAssignment, ZipData};
 #[serde(rename_all = "snake_case")]
 pub enum EndUse {
     WaterHeating,
+    Battery,
     Lighting,
     Other,
 }
@@ -24,6 +25,7 @@ impl EndUse {
     pub fn name(self) -> &'static str {
         match self {
             EndUse::WaterHeating => "Water Heating",
+            EndUse::Battery => "Battery",
             EndUse::Lighting => "Lighting",
             EndUse::Other => "Other",
         }
@@ -43,6 +45,8 @@ pub struct Control {
     #[serde(default)]
     pub load_fraction: Option<f64>,
     /// OCHRE's "P Setpoint": replaces the scheduled electric power, in kW.
+    /// For a battery it is the power to charge (positive) or discharge with,
+    /// and it overrides self-consumption and a state of charge target.
     #[serde(default)]
     pub p_setpoint_kw: Option<f64>,
     /// OCHRE's "Gas Setpoint": replaces the scheduled gas power, in therms/hour.
@@ -58,6 +62,27 @@ pub struct Control {
     /// OCHRE's "Max Power" for a water heater, in kW, with the same rule.
     #[serde(default)]
     pub max_power_kw: Option<f64>,
+    /// OCHRE's "SOC" for a battery: the state of charge to reach by the end
+    /// of the step.
+    #[serde(default)]
+    pub soc: Option<f64>,
+    /// OCHRE's "Min SOC": how far self-consumption may discharge a battery.
+    #[serde(default)]
+    pub min_soc: Option<f64>,
+    /// OCHRE's "Max SOC": how far self-consumption may charge a battery.
+    #[serde(default)]
+    pub max_soc: Option<f64>,
+    /// OCHRE's "Self Consumption Mode": switch a battery's self-consumption
+    /// control on or off; it stays as set.
+    #[serde(default)]
+    pub self_consumption_mode: Option<bool>,
+    /// OCHRE's "Max Import Limit": the dwelling's import that
+    /// self-consumption aims to stay under, in kW.
+    #[serde(default)]
+    pub max_import_limit_kw: Option<f64>,
+    /// OCHRE's "Max Export Limit", likewise for export, in kW.
+    #[serde(default)]
+    pub max_export_limit_kw: Option<f64>,
 }
 
 impl Control {
@@ -68,6 +93,12 @@ impl Control {
             && self.setpoint_c.is_none()
             && self.deadband_k.is_none()
             && self.max_power_kw.is_none()
+            && self.soc.is_none()
+            && self.min_soc.is_none()
+            && self.max_soc.is_none()
+            && self.self_consumption_mode.is_none()
+            && self.max_import_limit_kw.is_none()
+            && self.max_export_limit_kw.is_none()
     }
 }
 

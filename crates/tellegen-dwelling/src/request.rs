@@ -16,6 +16,21 @@ pub struct TimeGrid {
     pub step_s: u32,
     /// Number of time steps, OCHRE's `duration` over `time_res`.
     pub steps: usize,
+    /// Seconds from midnight to the start of the first time step. A battery's
+    /// degradation step runs at midnight; nothing else reads the clock yet.
+    #[serde(default)]
+    pub start_second_of_day: u32,
+}
+
+impl TimeGrid {
+    /// A grid that starts at midnight.
+    pub fn new(step_s: u32, steps: usize) -> Self {
+        Self {
+            step_s,
+            steps,
+            start_second_of_day: 0,
+        }
+    }
 }
 
 /// Where the per-unit voltage given to a dwelling goes.
@@ -224,6 +239,169 @@ impl ElectricResistanceWaterHeaterSpec {
     }
 }
 
+/// How a battery's efficiency is computed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BatteryEfficiency {
+    /// OCHRE's default: from the voltage drop over the pack's internal
+    /// resistance, which grows with power.
+    #[default]
+    Advanced,
+    /// The stated charge and discharge efficiencies.
+    Constant,
+}
+
+fn default_battery_name() -> String {
+    "Battery".to_owned()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+macro_rules! battery_defaults {
+    ($($name:ident = $value:expr;)*) => {
+        $(fn $name() -> f64 { $value })*
+    };
+}
+
+// OCHRE's `Battery/default_parameters.csv`.
+battery_defaults! {
+    battery_capacity_kwh = 10.0;
+    battery_capacity_kw = 5.0;
+    battery_soc_init = 0.5;
+    battery_soc_max = 0.95;
+    battery_soc_min = 0.15;
+    battery_efficiency = 0.98;
+    battery_efficiency_inverter = 0.97;
+    battery_initial_voltage_v = 50.4;
+    battery_v_cell = 3.6;
+    battery_ah_cell = 70.0;
+    battery_r_cell_ohm = 0.002;
+    battery_thermal_r = 0.5;
+    battery_thermal_c = 90000.0;
+}
+
+/// A battery, with the names and defaults of OCHRE's battery parameter file.
+/// It reads the schedule columns `Battery Electric Power (kW)`,
+/// `Battery SOC (-)`, `Battery Min SOC (-)`, `Battery Max SOC (-)`,
+/// `Battery Max Import Limit (kW)` and `Battery Max Export Limit (kW)` when
+/// they exist. A dwelling updates its batteries after its other devices.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct BatterySpec {
+    #[serde(default = "default_battery_name")]
+    pub name: String,
+    /// `capacity_kwh`: nominal energy capacity.
+    #[serde(default = "battery_capacity_kwh")]
+    pub capacity_kwh: f64,
+    /// `capacity`: maximum charge and discharge power in kW.
+    #[serde(default = "battery_capacity_kw")]
+    pub capacity_kw: f64,
+    #[serde(default = "battery_soc_init")]
+    pub soc_init: f64,
+    #[serde(default = "battery_soc_max")]
+    pub soc_max: f64,
+    #[serde(default = "battery_soc_min")]
+    pub soc_min: f64,
+    /// `efficiency_charge`, for the constant efficiency type.
+    #[serde(default = "battery_efficiency")]
+    pub efficiency_charge: f64,
+    /// `efficiency`: discharge efficiency, for the constant efficiency type.
+    #[serde(default = "battery_efficiency")]
+    pub efficiency: f64,
+    #[serde(default = "battery_efficiency_inverter")]
+    pub efficiency_inverter: f64,
+    /// `discharge_pct`: self-discharge in percent per day.
+    #[serde(default)]
+    pub discharge_pct_per_day: f64,
+    /// `initial_voltage`: open-circuit pack voltage, which sets the number of
+    /// cells in series.
+    #[serde(default = "battery_initial_voltage_v")]
+    pub initial_voltage_v: f64,
+    #[serde(default = "battery_v_cell")]
+    pub v_cell: f64,
+    #[serde(default = "battery_ah_cell")]
+    pub ah_cell: f64,
+    /// `r_cell`: cell resistance in ohm.
+    #[serde(default = "battery_r_cell_ohm")]
+    pub r_cell_ohm: f64,
+    /// `import_limit`: the dwelling's import that self-consumption aims to
+    /// stay under, in kW.
+    #[serde(default)]
+    pub import_limit_kw: f64,
+    /// `export_limit`, likewise for export, in kW.
+    #[serde(default)]
+    pub export_limit_kw: f64,
+    #[serde(default)]
+    pub efficiency_type: BatteryEfficiency,
+    /// Follow the dwelling's net power instead of a schedule.
+    #[serde(default)]
+    pub self_consumption_mode: bool,
+    /// Charge with no more than the PV power.
+    #[serde(default)]
+    pub charge_solar_only: bool,
+    /// Model capacity fade, once a day at midnight; OCHRE's default.
+    #[serde(default = "default_true")]
+    pub enable_degradation: bool,
+    /// "Initial Battery Temperature (C)". Giving it enables OCHRE's thermal
+    /// model, on which the capacity then depends. OCHRE 0.9.2 runs that model
+    /// with an ambient temperature and a heat input of zero, and so does this
+    /// crate: the battery cools toward 0 degrees C whatever its surroundings.
+    #[serde(default)]
+    pub thermal_model_initial_temperature_c: Option<f64>,
+    /// `thermal_r` in K/W.
+    #[serde(default = "battery_thermal_r")]
+    pub thermal_r_k_per_w: f64,
+    /// `thermal_c` in J/K.
+    #[serde(default = "battery_thermal_c")]
+    pub thermal_c_j_per_k: f64,
+    #[serde(default)]
+    pub zip: ZipChoice,
+    /// OCHRE's "Battery Minimum On Time", in seconds.
+    #[serde(default)]
+    pub min_on_s: u64,
+    /// OCHRE's "Battery Minimum Off Time", in seconds.
+    #[serde(default)]
+    pub min_off_s: u64,
+}
+
+impl Default for BatterySpec {
+    /// OCHRE's default battery: 10 kWh, 5 kW, following a schedule.
+    fn default() -> Self {
+        Self {
+            name: default_battery_name(),
+            capacity_kwh: battery_capacity_kwh(),
+            capacity_kw: battery_capacity_kw(),
+            soc_init: battery_soc_init(),
+            soc_max: battery_soc_max(),
+            soc_min: battery_soc_min(),
+            efficiency_charge: battery_efficiency(),
+            efficiency: battery_efficiency(),
+            efficiency_inverter: battery_efficiency_inverter(),
+            discharge_pct_per_day: 0.0,
+            initial_voltage_v: battery_initial_voltage_v(),
+            v_cell: battery_v_cell(),
+            ah_cell: battery_ah_cell(),
+            r_cell_ohm: battery_r_cell_ohm(),
+            import_limit_kw: 0.0,
+            export_limit_kw: 0.0,
+            efficiency_type: BatteryEfficiency::Advanced,
+            self_consumption_mode: false,
+            charge_solar_only: false,
+            enable_degradation: true,
+            thermal_model_initial_temperature_c: None,
+            thermal_r_k_per_w: battery_thermal_r(),
+            thermal_c_j_per_k: battery_thermal_c(),
+            zip: ZipChoice::Table,
+            min_on_s: 0,
+            min_off_s: 0,
+        }
+    }
+}
+
 /// One device of a dwelling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -231,6 +409,7 @@ impl ElectricResistanceWaterHeaterSpec {
 pub enum EquipmentSpec {
     Scheduled(ScheduledLoadSpec),
     ElectricResistanceWaterHeater(ElectricResistanceWaterHeaterSpec),
+    Battery(BatterySpec),
 }
 
 impl EquipmentSpec {
@@ -238,6 +417,7 @@ impl EquipmentSpec {
         match self {
             EquipmentSpec::Scheduled(spec) => &spec.name,
             EquipmentSpec::ElectricResistanceWaterHeater(spec) => &spec.name,
+            EquipmentSpec::Battery(spec) => &spec.name,
         }
     }
 }

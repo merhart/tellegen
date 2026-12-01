@@ -27,10 +27,11 @@ Translated so far:
 | `StateSpaceModel`, `RCModel`, `OneNodeRCModel` | `model::StateSpaceModel`, `model::RcModel` |
 | `StratifiedWaterModel`, `OneNodeWaterModel`, `TwoNodeWaterModel` | `model::StratifiedWaterModel` |
 | `WaterHeater`, `ElectricResistanceWaterHeater` | `ElectricResistanceWaterHeater` |
+| `Generator`, `Battery` | `Battery` |
 
-Event-based loads, electric vehicles, heat pump and gas water heaters,
-batteries, PV, the building envelope and HVAC are not translated yet. Neither
-is duty cycle control of a water heater from outside, nor OCHRE's equivalent
+Event-based loads, electric vehicles, heat pump and gas water heaters, PV, gas
+generators, the building envelope and HVAC are not translated yet. Neither is
+duty cycle control of a water heater from outside, nor OCHRE's equivalent
 battery model.
 
 ## Describe a dwelling
@@ -79,6 +80,27 @@ delivers the heat the tank needs in the step, as a share of the step for each
 element. `use_ideal_capacity` overrides the choice; thermostat control is
 refused at steps of fifteen minutes and more.
 
+A battery needs no field at all; every one has the default of OCHRE's battery
+parameter file (10 kWh, 5 kW, state of charge between 0.15 and 0.95):
+
+```json
+{ "kind": "battery", "self_consumption_mode": true, "capacity_kwh": 13.5 }
+```
+
+Without self-consumption it follows the schedule column
+`Battery Electric Power (kW)`, positive when charging, or `Battery SOC (-)`
+when there is no power column. With it, the battery offsets the power of the
+dwelling's other devices to hold the dwelling's import under `import_limit_kw`
+and its export under `export_limit_kw`, both zero by default. Scheduled
+columns `Battery Min SOC (-)`, `Battery Max SOC (-)`,
+`Battery Max Import Limit (kW)` and `Battery Max Export Limit (kW)` move those
+bounds in time. A dwelling updates its batteries after its other devices,
+wherever the description lists them.
+
+Capacity fades with calendar age and cycling. That step runs once a day, at
+midnight, so the time grid's `start_second_of_day` matters for runs longer
+than a day; `"enable_degradation": false` turns it off.
+
 `zip` chooses the device's ZIP data: `"table"` (the default) takes the row of
 OCHRE's ZIP table for the device's name, as an OCHRE dwelling does; `"none"`
 gives no reactive power; `{"custom": {...}}` states the seven values.
@@ -101,7 +123,18 @@ gives no reactive power; `{"custom": {...}}` states the seven values.
   `setpoint_c`, `deadband_k`, `max_power_kw` and a `load_fraction` of 0 (off)
   or 1. A setpoint above the heater's maximum tank temperature is lowered to
   it, with a warning. Each of the three replaces a scheduled value for that
-  step only; without a schedule column it stays until changed again.
+  step only; without a schedule column it stays until changed again. A
+  battery accepts `p_setpoint_kw` (charge when positive), `soc` (the state of
+  charge to reach by the end of the step), `min_soc`, `max_soc`,
+  `self_consumption_mode`, `max_import_limit_kw` and `max_export_limit_kw`.
+  A power setpoint overrides the rest for the step. The limits and the mode
+  stay as set, so a minimum state of charge given once keeps the battery from
+  discharging below it from then on.
+
+With a dead grid, a dwelling with a battery in self-consumption first tries
+to run on it. If the battery brings the dwelling's net power under 1 W the
+house stays on; if it cannot, every electric device is switched off for the
+step, the battery included.
 
 The result holds the dwelling's electric, reactive and gas power, every
 device's power and mode, and any warnings. Values keep OCHRE's units (kW,
@@ -129,6 +162,13 @@ the real ones. `"zip_assignment": "corrected"` uses each for its own power.
 
 A run with either option is no longer OCHRE's result.
 `ModelOptions::is_ochre` tells the two kinds of run apart.
+
+A third behavior has no option yet and is reproduced as it is. A battery's
+thermal model, enabled by `thermal_model_initial_temperature_c`, receives
+neither the temperature around the battery nor the battery's own heat in
+OCHRE 0.9.2. It runs with both at zero, so the battery cools toward 0 degrees
+C and its capacity, which depends on temperature, falls with it. The default
+battery has no thermal model and is not affected.
 
 ## How it is checked
 
@@ -163,6 +203,15 @@ and a dead grid. Modes, the time in each mode and the number of warnings are
 equal; temperatures, duty cycles and power agree within 1e-10 (7e-12 seen).
 A dwelling with a water heater and two scheduled loads is compared the same
 way, the heater's reaction to a dead grid included.
+
+Nine battery runs cover scheduled power and state of charge, self-consumption
+with fixed and scheduled limits, both efficiency types, self-discharge, the
+thermal model, external control, minimum times and a dead grid, several of
+them across midnight so that the degradation step runs. Every quantity agrees
+within 1e-10; the largest difference seen is 2e-14, and 2e-16 without the
+thermal model. A dwelling with a battery, a water heater and two loads is
+compared through three grid outages: the battery carries the house for 45
+steps and the dwelling sheds its load for 61.
 
 OCHRE writes a tank's average, highest and lowest temperature before it
 advances the tank, so those results describe the start of the time step.

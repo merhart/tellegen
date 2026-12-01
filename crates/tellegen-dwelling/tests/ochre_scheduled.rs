@@ -15,6 +15,7 @@ fn time(reference: &Value) -> TimeGrid {
     TimeGrid {
         step_s: u32::try_from(reference["time"]["step_s"].as_u64().expect("step_s")).expect("u32"),
         steps: usize::try_from(reference["time"]["steps"].as_u64().expect("steps")).expect("usize"),
+        start_second_of_day: 0,
     }
 }
 

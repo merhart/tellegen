@@ -82,6 +82,7 @@ fn water_heaters_match_ochre_at_every_step() {
         let time = TimeGrid {
             step_s: u32::try_from(run["step_s"].as_u64().expect("step_s")).expect("u32"),
             steps,
+            start_second_of_day: 0,
         };
         let mut schedule = ScheduleTable::new();
         for (key, values) in run["schedule"].as_object().expect("schedule") {

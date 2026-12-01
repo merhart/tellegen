@@ -121,22 +121,25 @@ pub fn zip_choice(value: &Value) -> ZipChoice {
 
 /// One of OCHRE's control dictionaries; `null` and `{}` are both no signal.
 pub fn control(value: &Value) -> Option<Control> {
+    const KEYS: [&str; 12] = [
+        "Load Fraction",
+        "P Setpoint",
+        "Gas Setpoint",
+        "Setpoint",
+        "Deadband",
+        "Max Power",
+        "SOC",
+        "Min SOC",
+        "Max SOC",
+        "Self Consumption Mode",
+        "Max Import Limit",
+        "Max Export Limit",
+    ];
     let map = value.as_object()?;
     // A key with `null` is one OCHRE reads as absent.
     let field = |key: &str| map.get(key).and_then(Value::as_f64);
     for key in map.keys() {
-        assert!(
-            [
-                "Load Fraction",
-                "P Setpoint",
-                "Gas Setpoint",
-                "Setpoint",
-                "Deadband",
-                "Max Power"
-            ]
-            .contains(&key.as_str()),
-            "unknown control key {key}"
-        );
+        assert!(KEYS.contains(&key.as_str()), "unknown control key {key}");
     }
     Some(Control {
         load_fraction: field("Load Fraction"),
@@ -145,5 +148,11 @@ pub fn control(value: &Value) -> Option<Control> {
         setpoint_c: field("Setpoint"),
         deadband_k: field("Deadband"),
         max_power_kw: field("Max Power"),
+        soc: field("SOC"),
+        min_soc: field("Min SOC"),
+        max_soc: field("Max SOC"),
+        self_consumption_mode: map.get("Self Consumption Mode").and_then(Value::as_bool),
+        max_import_limit_kw: field("Max Import Limit"),
+        max_export_limit_kw: field("Max Export Limit"),
     })
 }

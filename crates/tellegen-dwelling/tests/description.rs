@@ -85,3 +85,27 @@ fn unknown_fields_and_missing_columns_are_refused() {
         "schedule"
     );
 }
+
+#[test]
+fn a_battery_in_self_consumption_brings_the_meter_to_zero() {
+    let spec = DwellingSpec::from_json(
+        r#"{
+            "time": { "step_s": 300, "steps": 2 },
+            "equipment": [
+                { "kind": "battery", "self_consumption_mode": true, "capacity_kwh": 13.5 },
+                { "kind": "scheduled", "name": "MELs" }
+            ]
+        }"#,
+    )
+    .expect("a description");
+    let mut table = ScheduleTable::new();
+    table.insert("MELs (kW)", vec![1.2, 0.4]);
+    let mut dwelling = Dwelling::new(&spec, &table).expect("a dwelling");
+    // Listed first, updated last: the battery sees the load before it acts.
+    assert_eq!(dwelling.equipment()[1].name(), "Battery");
+    for load_kw in [1.2, 0.4] {
+        let step = dwelling.step(&StepInputs::default()).expect("a step");
+        assert!(step.power_w().abs() < 1e-9);
+        assert!((step.end_use_electric_kw(EndUse::Battery) + load_kw).abs() < 1e-12);
+    }
+}
