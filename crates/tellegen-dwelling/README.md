@@ -21,10 +21,11 @@ Translated so far:
   and the handling of a dead grid.
 
 - the state-space model and RC thermal networks, with their own matrix
-  exponential, that later devices are built from.
+  exponential, that later devices are built from;
+- the stratified water tank: draws, heat injected by node, inversion mixing.
 
-Not translated yet: event-based loads, electric vehicles, water heaters,
-batteries, PV, the envelope and HVAC.
+Not translated yet: event-based loads, electric vehicles, water heater
+controls, batteries, PV, the envelope and HVAC.
 
 ```rust
 use tellegen_dwelling::{Dwelling, DwellingSpec, ScheduleTable, StepInputs};

@@ -24,8 +24,9 @@
 //! Translated so far: the equipment base (modes, minimum on and off times,
 //! the ZIP voltage model), scheduled loads and lighting, the dwelling's
 //! update with its handling of a dead grid and of control signals, and the
-//! state-space and RC network models ([`model`]) that water tanks, battery
-//! temperature and the envelope are built from.
+//! state-space and RC network models ([`model`]) that battery temperature
+//! and the envelope are built from, and the stratified water tank
+//! ([`model::StratifiedWaterModel`]). No device uses the tank yet.
 //!
 //! # Where the default follows OCHRE and where you can leave it
 //!

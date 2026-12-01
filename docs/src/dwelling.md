@@ -25,9 +25,11 @@ Translated so far:
 | `ScheduledLoad`, `LightingLoad` | `ScheduledLoad` |
 | `Dwelling.update`: totals, end-use sums, control signals, dead grid | `Dwelling::step` |
 | `StateSpaceModel`, `RCModel`, `OneNodeRCModel` | `model::StateSpaceModel`, `model::RcModel` |
+| `StratifiedWaterModel`, `OneNodeWaterModel`, `TwoNodeWaterModel` | `model::StratifiedWaterModel` |
 
-Event-based loads, electric vehicles, water heaters, batteries, PV, the
-building envelope and HVAC are not translated yet.
+The models in `model` are building blocks: no device uses the water tank
+yet. Event-based loads, electric vehicles, water heater controls, batteries,
+PV, the building envelope and HVAC are not translated yet.
 
 ## Describe a dwelling
 
@@ -116,6 +118,10 @@ side a difference belongs to, the reference also holds the exact discrete
 matrices, computed at 60 digits. Against those, OCHRE's matrices are up to
 3e-13 off and this crate's up to 1e-12, both where OCHRE's formula for the
 input matrix loses digits: at short time steps and in stiff networks.
+
+Six water tanks (twelve, four, two and one node) run with scheduled draws and
+heat injected by node. Node temperatures agree within a relative 1e-10 and
+heat flows within 1e-8; the largest differences seen are 2e-12 and 2e-9.
 
 Three kinds of reference run exist, and each file names its own: OCHRE's
 public update call; a device run with the voltage written into its schedule,

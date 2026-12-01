@@ -36,7 +36,7 @@ import pandas as pd
 import ochre
 from ochre import Dwelling, Simulator
 from ochre.Equipment import ALL_END_USES, LightingLoad, ScheduledLoad
-from ochre.Models import RCModel
+from ochre.Models import OneNodeWaterModel, RCModel, StratifiedWaterModel, TwoNodeWaterModel
 from ochre.utils import load_csv
 
 START = dt.datetime(2018, 1, 1)
@@ -579,6 +579,162 @@ def case_rc_models():
     }
 
 
+WATER_COLUMNS = [
+    "Water Heating (L/min)",
+    "Clothes Washer (L/min)",
+    "Dishwasher (L/min)",
+    "Mains Temperature (C)",
+    "Zone Temperature (C)",
+]
+
+
+def water_schedule(rng, steps, step_s, tempered_max, hot_max):
+    """Draws in bursts, a slowly moving mains temperature and a zone temperature."""
+    tempered = np.zeros(steps)
+    washer = np.zeros(steps)
+    dishwasher = np.zeros(steps)
+    i = 0
+    while i < steps:
+        length = int(rng.integers(1, 8))
+        kind = rng.uniform()
+        if kind < 0.25:
+            tempered[i : i + length] = np.round(rng.uniform(0.5, tempered_max), 2)
+        elif kind < 0.35:
+            washer[i : i + length] = np.round(rng.uniform(0.5, hot_max), 2)
+        elif kind < 0.45:
+            dishwasher[i : i + length] = np.round(rng.uniform(0.5, hot_max), 2)
+        elif kind < 0.5:
+            tempered[i : i + length] = np.round(rng.uniform(0.5, tempered_max), 2)
+            washer[i : i + length] = np.round(rng.uniform(0.5, hot_max), 2)
+        i += length + int(rng.integers(0, 6))
+    hours = np.arange(steps) * step_s / 3600
+    return {
+        "Water Heating (L/min)": tempered.tolist(),
+        "Clothes Washer (L/min)": washer.tolist(),
+        "Dishwasher (L/min)": dishwasher.tolist(),
+        "Mains Temperature (C)": np.round(11.0 + 3.0 * np.sin(hours / 5.0), 3).tolist(),
+        "Zone Temperature (C)": np.round(20.0 + 1.5 * np.cos(hours / 3.0), 3).tolist(),
+    }
+
+
+def water_tank_run(name, cls, seed, step_s, steps, properties, elements, tempered_max, hot_max, **kwargs):
+    """Step one OCHRE water tank with scheduled draws and thermostat-like heat.
+
+    `elements` lists (node index, watts, on below, off above): heat goes into
+    that node while a simple thermostat on it calls. The heat is decided here
+    from OCHRE's states and recorded, so the comparison replays it as given.
+    """
+    rng = np.random.default_rng(seed)
+    schedule = water_schedule(rng, steps, step_s, tempered_max, hot_max)
+    time_res = dt.timedelta(seconds=step_s)
+    model = cls(
+        start_time=START,
+        time_res=time_res,
+        duration=time_res * steps,
+        schedule=pd.DataFrame(schedule, index=pd.date_range(START, periods=steps, freq=time_res)),
+        verbosity=0,
+        save_results=False,
+        **properties,
+        **kwargs,
+    )
+    # Count the steps in which a lower node ended up warmer and the tank mixed.
+    mixed = []
+    mix = model.run_inversion_mixing_rule
+    model.run_inversion_mixing_rule = lambda: (mixed.append(1), mix())[1]
+    calling = [False] * len(elements)
+    rows, injections, next_states = [], [], []
+    initial = model.states.tolist()
+    for i in range(steps):
+        model.update_inputs()
+        heat = np.zeros(model.nx)
+        for k, (node, watts, on_below, off_above) in enumerate(elements):
+            if model.states[node] < on_below:
+                calling[k] = True
+            elif model.states[node] > off_above:
+                calling[k] = False
+            if calling[k]:
+                heat[node] += watts
+        # Every tenth step runs without a control signal, as a tank does on its own.
+        signal = None if i % 10 == 9 else heat
+        model.update_model(signal)
+        injections.append(None if signal is None else heat.tolist())
+        next_states.append(model.next_states.tolist())
+        rows.append(
+            {
+                "draw_total": float(model.draw_total),
+                "h_delivered": float(model.h_delivered),
+                "h_injections": float(model.h_injections),
+                "h_loss": float(model.h_loss),
+                "h_unmet_load": float(model.h_unmet_load),
+                "outlet_temp": float(model.outlet_temp),
+                "average_temp": float(model.states.dot(model.vol_fractions)),
+            }
+        )
+        model.update_results()
+    return {
+        "name": name,
+        "class": cls.__name__,
+        "step_s": step_s,
+        "properties": properties,
+        "volume_fractions": model.vol_fractions.tolist(),
+        "tempered_draw_temp": float(model.tempered_draw_temp),
+        "initial_states": initial,
+        "capacitances": model.capacitances.tolist(),
+        "A": model.A.tolist(),
+        "B": model.B.tolist(),
+        "schedule": schedule,
+        "heat_injections": injections,
+        "inversion_mixing_steps": len(mixed),
+        "next_states": next_states,
+        "outputs": columns(rows),
+    }
+
+
+def case_water_tanks():
+    tank = {"Tank Volume (L)": 189.27, "Tank Height (m)": 1.22, "UA (W/K)": 2.1}
+    small = {"Tank Volume (L)": 113.56, "Tank Height (m)": 0.85, "Heat Transfer Coefficient (W/m^2/K)": 0.9}
+    models = [
+        # Twelve nodes with an upper and a lower element; draws stay inside a node.
+        water_tank_run(
+            "twelve_nodes", StratifiedWaterModel, 21, 60, 240, tank,
+            [(2, 4500.0, 47.0, 51.0), (9, 4500.0, 46.0, 51.0)], 9.0, 6.0,
+        ),
+        # Draws larger than a node, so water moves through several nodes in a step.
+        water_tank_run(
+            "twelve_nodes_large_draws", StratifiedWaterModel, 22, 300, 150, tank,
+            [(2, 4500.0, 46.0, 50.0), (9, 4500.0, 44.0, 50.0)], 14.0, 9.0,
+            **{"Initial Temperature (C)": 50.0},
+        ),
+        # The two-node tank with its own rule for where a draw takes its heat.
+        water_tank_run(
+            "two_nodes", TwoNodeWaterModel, 23, 60, 300, tank,
+            [(0, 4500.0, 46.0, 51.0), (1, 4500.0, 44.0, 51.0)], 12.0, 8.0,
+        ),
+        water_tank_run(
+            "two_nodes_10min", TwoNodeWaterModel, 24, 600, 200, small,
+            [(1, 4500.0, 44.0, 50.0)], 18.0, 12.0,
+            **{"Mixed Delivery Temperature (C)": 43.0, "Setpoint Temperature (C)": 52.0, "Deadband Temperature (C)": 4.0},
+        ),
+        water_tank_run(
+            "one_node_15min", OneNodeWaterModel, 25, 900, 160, tank,
+            [(0, 4500.0, 46.0, 51.0)], 4.0, 2.5,
+        ),
+        water_tank_run(
+            "uneven_nodes", StratifiedWaterModel, 26, 120, 300, tank,
+            [(3, 5500.0, 44.0, 50.0)], 10.0, 7.0,
+            water_vol_fractions=[1, 2, 3, 4],
+        ),
+    ]
+    return {
+        "meta": meta(
+            "water_tanks",
+            "public",
+            "Water tank models with scheduled draws and heat injected by node.",
+        ),
+        "models": models,
+    }
+
+
 def case_zip_table():
     return {
         "meta": meta(
@@ -592,6 +748,7 @@ def case_zip_table():
 
 CASES = [
     case_rc_models,
+    case_water_tanks,
     case_zip_table,
     case_scheduled_mels,
     case_scheduled_public_voltage,

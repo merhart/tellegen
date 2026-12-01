@@ -87,3 +87,8 @@ matrices, 1e-11 for the discrete ones and 1e-9 along a run. The largest
 differences seen are 2e-16, 7e-13 and 2.4e-11. Measured against the exact
 matrices, OCHRE is up to 3e-13 off and this crate up to 1e-12; the test
 requires this crate to stay within four times OCHRE's distance.
+
+The water tanks are compared in `tests/ochre_water.rs`: node temperatures
+within 1e-10 and heat flows within 1e-8 at every step. The largest differences
+seen are 2e-12 and 2e-9. The heat injected into each node is decided by
+`make_reference.py` from OCHRE's own temperatures and replayed as recorded.
