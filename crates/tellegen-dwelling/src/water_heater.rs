@@ -1,11 +1,12 @@
-//! An electric resistance water heater: a stratified tank with an upper and
-//! a lower heating element under thermostat control.
+//! Electric water heaters: a stratified tank heated by two resistance
+//! elements, or by a heat pump with the elements as backup.
 //!
-//! Translated from `WaterHeater` and `ElectricResistanceWaterHeater` of OCHRE
-//! 0.9.2 (`ochre/Equipment/WaterHeater.py`, BSD-3-Clause,
-//! `licenses/OCHRE-LICENSE`). Duty cycle control from outside
+//! Translated from `WaterHeater`, `ElectricResistanceWaterHeater` and
+//! `HeatPumpWaterHeater` of OCHRE 0.9.2 (`ochre/Equipment/WaterHeater.py`,
+//! BSD-3-Clause, `licenses/OCHRE-LICENSE`). Duty cycle control from outside
 //! (`run_duty_cycle_control`) is not translated; setpoint, deadband, maximum
-//! power and load fraction are.
+//! power and load fraction are. Gas and tankless water heaters are not
+//! translated.
 
 use crate::equipment::{Control, Core, EndUse, EquipmentResult, EquivalentBattery};
 use crate::error::DwellingError;
@@ -14,18 +15,52 @@ use crate::model::water::{
     DEFAULT_TEMPERED_DRAW_C,
 };
 use crate::request::{
-    ElectricResistanceWaterHeaterSpec, ModelOptions, TimeGrid, WaterTankSpec, ZipChoice,
+    ElectricResistanceWaterHeaterSpec, HeatPumpWaterHeaterSpec, ModelOptions, TimeGrid,
+    WaterTankSpec, ZipChoice,
 };
 use crate::schedule::ScheduleTable;
 use crate::zip::{ZipData, ZipModel};
 
 const JOULES_PER_KWH: f64 = 3.6e6;
 
-/// The modes of an electric resistance water heater, in OCHRE's order.
-const MODES: &[&str] = &["Upper On", "Lower On", "Off"];
-const UPPER_ON: usize = 0;
-const LOWER_ON: usize = 1;
-const OFF: usize = 2;
+/// OCHRE's default deadband of a resistance water heater in K. The tank
+/// model's default, which sets the initial temperature, is
+/// [`DEFAULT_DEADBAND_K`].
+pub const DEFAULT_WATER_HEATER_DEADBAND_K: f64 = 5.56;
+/// OCHRE's default deadband of a heat pump water heater in K.
+pub const DEFAULT_HEAT_PUMP_DEADBAND_K: f64 = 8.17;
+/// OCHRE's default maximum tank temperature: 140 degrees F in degrees C, to
+/// the digit OCHRE's unit conversion returns.
+pub const DEFAULT_MAX_TANK_TEMPERATURE_C: f64 = 60.00000000000006;
+/// OCHRE's default element capacity in W.
+pub const DEFAULT_CAPACITY_W: f64 = 4500.0;
+
+/// The modes of a resistance water heater, in OCHRE's order.
+const RESISTANCE_MODES: &[&str] = &["Upper On", "Lower On", "Off"];
+/// The modes of a heat pump water heater, in OCHRE's order.
+const HEAT_PUMP_MODES: &[&str] = &["Heat Pump On", "Lower On", "Upper On", "Off"];
+
+/// Where each mode sits in a heater's list of modes.
+#[derive(Clone, Copy, Debug)]
+struct Modes {
+    heat_pump: Option<usize>,
+    upper: usize,
+    lower: usize,
+    off: usize,
+}
+
+const RESISTANCE: Modes = Modes {
+    heat_pump: None,
+    upper: 0,
+    lower: 1,
+    off: 2,
+};
+const HEAT_PUMP: Modes = Modes {
+    heat_pump: Some(0),
+    upper: 2,
+    lower: 1,
+    off: 3,
+};
 
 /// At and above this time step, in seconds, OCHRE runs a water heater at
 /// ideal capacity unless told otherwise.
@@ -33,11 +68,50 @@ const IDEAL_CAPACITY_STEP_S: u32 = 300;
 /// At and above this time step, in seconds, an OCHRE dwelling refuses a
 /// water heater that is not at ideal capacity.
 const MAX_THERMOSTAT_STEP_S: u32 = 900;
+/// Outside these surrounding temperatures, in degrees C, a heat pump water
+/// heater runs on its elements alone.
+const HEAT_PUMP_AMBIENT_C: (f64, f64) = (7.222, 43.333);
+/// The heat pump's capacity relative to nominal, as a polynomial in the wet
+/// bulb temperature `w` around it and the water temperature `t` at its
+/// condenser: `[1, w, w^2, t, t^2, t w]`.
+const CAPACITY_COEFFICIENTS: [f64; 6] = [0.563, 0.0437, 0.000039, 0.0055, -0.000148, -0.000145];
+/// Its coefficient of performance relative to nominal, likewise.
+const COP_COEFFICIENTS: [f64; 6] = [1.1332, 0.063, -0.0000979, -0.00972, -0.0000214, -0.000686];
+/// Share of the heat pump's heat each node of a twelve-node tank takes, in
+/// 110ths, from the top.
+const HEAT_PUMP_NODES_12: [f64; 12] = [
+    0.0, 0.0, 0.0, 0.0, 0.0, 5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 5.0,
+];
 
-/// An electric resistance water heater.
+/// The heat pump of a heat pump water heater.
 #[derive(Clone, Debug)]
-pub struct ElectricResistanceWaterHeater {
+struct HeatPump {
+    /// Never use the resistance elements.
+    hp_only_mode: bool,
+    /// The surroundings are too cold or too hot for the heat pump.
+    er_only_mode: bool,
+    cop_nominal: f64,
+    cop: f64,
+    capacity_nominal_w: f64,
+    capacity_w: f64,
+    parasitic_w: f64,
+    fan_w: f64,
+    shr_nominal: f64,
+    /// Share of the heater's heat exchange with its surroundings that does
+    /// not reach the zone.
+    lost_heat_fraction: f64,
+    /// Share of the heat pump's heat each tank node takes, from the top; the
+    /// same weights give the water temperature at the condenser.
+    nodes: Vec<f64>,
+    latent_gain_w: f64,
+}
+
+/// An electric water heater: resistance elements, or a heat pump with the
+/// elements as backup.
+#[derive(Clone, Debug)]
+pub struct WaterHeater {
     core: Core,
+    modes: Modes,
     tank: StratifiedWaterModel,
     step_s: f64,
     use_ideal_capacity: bool,
@@ -55,17 +129,29 @@ pub struct ElectricResistanceWaterHeater {
     setpoint_ramp_rate: Option<f64>,
     deadband_k: f64,
     max_power_kw: Option<f64>,
-    /// OCHRE's `duty_cycle_by_mode`, in the order of [`MODES`].
-    duty_cycle: [f64; 3],
+    /// OCHRE's `duty_cycle_by_mode`, by mode.
+    duty_cycle: Vec<f64>,
+    /// The order of that dictionary's keys, which decides the mode at ideal
+    /// capacity: the first mode with a share above zero.
+    duty_order: Vec<usize>,
+    heat_pump: Option<HeatPump>,
     schedule: Columns,
     /// The step's schedule values, which an external signal may replace.
     scheduled_setpoint: Option<f64>,
     scheduled_deadband: Option<f64>,
     scheduled_max_power: Option<f64>,
+    /// The temperature around the heater in the step in progress.
+    zone_temperature_c: f64,
+    /// The wet bulb temperature around it, for a heat pump.
+    wet_bulb_c: f64,
     next_row: usize,
     steps: usize,
     warnings: Vec<String>,
 }
+
+/// An electric resistance water heater: a [`WaterHeater`] built from an
+/// [`ElectricResistanceWaterHeaterSpec`].
+pub type ElectricResistanceWaterHeater = WaterHeater;
 
 /// The schedule columns a water heater and its tank read.
 #[derive(Clone, Debug)]
@@ -75,6 +161,7 @@ struct Columns {
     dishwasher: Option<Vec<f64>>,
     mains_temperature: Vec<f64>,
     zone_temperature: Option<Vec<f64>>,
+    wet_bulb_temperature: Option<Vec<f64>>,
     setpoint: Option<Vec<f64>>,
     deadband: Option<Vec<f64>>,
     max_power: Option<Vec<f64>>,
@@ -100,6 +187,7 @@ impl Columns {
                 DwellingError::Schedule(format!("no column `Mains Temperature (C)` for `{name}`"))
             })?,
             zone_temperature: column("Zone Temperature (C)")?,
+            wet_bulb_temperature: column("Zone Wet Bulb Temperature (C)")?,
             setpoint: column("Water Heating Setpoint (C)")?,
             deadband: column("Water Heating Deadband (C)")?,
             max_power: column("Water Heating Max Power (kW)")?,
@@ -111,8 +199,15 @@ fn at(column: Option<&Vec<f64>>, row: usize) -> Option<f64> {
     column.map(|values| values[row])
 }
 
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// The tank a heater sits on. `default_nodes` is OCHRE's `water_nodes` for
+/// the kind of heater.
 fn tank(
     spec: &WaterTankSpec,
+    default_nodes: usize,
     setpoint_c: f64,
     deadband_k: Option<f64>,
 ) -> Result<WaterTank, DwellingError> {
@@ -126,7 +221,7 @@ fn tank(
             ))
         }
     };
-    let volume_fractions = match spec.nodes {
+    let volume_fractions = match spec.nodes.unwrap_or(default_nodes) {
         0 => {
             return Err(DwellingError::InvalidRequest(
                 "a water tank needs at least one node".to_owned(),
@@ -154,16 +249,36 @@ fn tank(
     })
 }
 
-impl ElectricResistanceWaterHeater {
+fn zip_data(choice: ZipChoice, name: &str) -> Option<ZipData> {
+    match choice {
+        ZipChoice::Table => ZipModel::for_equipment(name),
+        ZipChoice::None => None,
+        ZipChoice::Custom(model) => Some(model),
+    }
+    .map(ZipData::from)
+}
+
+impl WaterHeater {
+    /// An electric resistance water heater.
     pub fn new(
         spec: &ElectricResistanceWaterHeaterSpec,
         time: &TimeGrid,
         schedule: &ScheduleTable,
         options: &ModelOptions,
     ) -> Result<Self, DwellingError> {
+        Self::build(spec, 2, time, schedule, options)
+    }
+
+    fn build(
+        spec: &ElectricResistanceWaterHeaterSpec,
+        default_nodes: usize,
+        time: &TimeGrid,
+        schedule: &ScheduleTable,
+        options: &ModelOptions,
+    ) -> Result<Self, DwellingError> {
         let step_s = f64::from(time.step_s);
         let tank = StratifiedWaterModel::new(
-            &tank(&spec.tank, spec.setpoint_c, spec.deadband_k)?,
+            &tank(&spec.tank, default_nodes, spec.setpoint_c, spec.deadband_k)?,
             step_s,
         )?;
         let n = tank.n_nodes();
@@ -178,23 +293,18 @@ impl ElectricResistanceWaterHeater {
         }
         // A tank of twelve or more nodes has its elements at nodes 3 and 10.
         let (upper, lower) = if n >= 12 { (2, 9) } else { (0, n - 1) };
-        let zip: Option<ZipData> = match spec.zip {
-            ZipChoice::Table => ZipModel::for_equipment(&spec.name),
-            ZipChoice::None => None,
-            ZipChoice::Custom(model) => Some(model),
-        }
-        .map(ZipData::from);
         Ok(Self {
             core: Core::new(
                 spec.name.clone(),
                 EndUse::WaterHeating,
                 u64::from(time.step_s),
-                MODES,
+                RESISTANCE_MODES,
                 spec.min_on_s,
                 spec.min_off_s,
-                zip,
+                zip_data(spec.zip, &spec.name),
                 options.zip_assignment,
             ),
+            modes: RESISTANCE,
             tank,
             step_s,
             use_ideal_capacity,
@@ -209,15 +319,102 @@ impl ElectricResistanceWaterHeater {
             setpoint_ramp_rate: spec.max_setpoint_ramp_rate_c_per_min,
             deadband_k: spec.deadband_k.unwrap_or(DEFAULT_WATER_HEATER_DEADBAND_K),
             max_power_kw: spec.max_power_kw,
-            duty_cycle: [0.0, 0.0, 1.0],
+            duty_cycle: vec![0.0, 0.0, 1.0],
+            duty_order: vec![RESISTANCE.upper, RESISTANCE.lower, RESISTANCE.off],
+            heat_pump: None,
             schedule: Columns::new(schedule, time.steps, &spec.name)?,
             scheduled_setpoint: None,
             scheduled_deadband: None,
             scheduled_max_power: None,
+            zone_temperature_c: 0.0,
+            wet_bulb_c: 0.0,
             next_row: 0,
             steps: time.steps,
             warnings: Vec::new(),
         })
+    }
+
+    /// A heat pump water heater.
+    pub fn new_heat_pump(
+        spec: &HeatPumpWaterHeaterSpec,
+        time: &TimeGrid,
+        schedule: &ScheduleTable,
+        options: &ModelOptions,
+    ) -> Result<Self, DwellingError> {
+        let resistance = ElectricResistanceWaterHeaterSpec {
+            name: spec.name.clone(),
+            tank: spec.tank.clone(),
+            setpoint_c: spec.setpoint_c,
+            deadband_k: spec.deadband_k,
+            capacity_w: spec.capacity_w,
+            efficiency: spec.efficiency,
+            max_tank_temperature_c: spec.max_tank_temperature_c,
+            max_setpoint_ramp_rate_c_per_min: spec.max_setpoint_ramp_rate_c_per_min,
+            max_power_kw: spec.max_power_kw,
+            use_ideal_capacity: spec.use_ideal_capacity,
+            zip: spec.zip,
+            min_on_s: spec.min_on_s,
+            min_off_s: spec.min_off_s,
+        };
+        // A heat pump water heater has twelve tank nodes unless told otherwise.
+        let mut heater = Self::build(&resistance, 12, time, schedule, options)?;
+        let n = heater.tank.n_nodes();
+        let nodes = match n {
+            1 => vec![1.0],
+            2 => vec![0.0, 1.0],
+            12 => HEAT_PUMP_NODES_12
+                .iter()
+                .map(|share| share / 110.0)
+                .collect(),
+            _ => {
+                return Err(DwellingError::InvalidRequest(format!(
+                    "`{}` is not defined for a tank of {n} nodes; use 1, 2 or 12",
+                    spec.name
+                )))
+            }
+        };
+        heater.core = Core::new(
+            spec.name.clone(),
+            EndUse::WaterHeating,
+            u64::from(time.step_s),
+            HEAT_PUMP_MODES,
+            spec.min_on_s,
+            spec.min_off_s,
+            zip_data(spec.zip, &spec.name),
+            options.zip_assignment,
+        );
+        // The heat pump and the off mode have minimum times of their own.
+        heater.core.set_min_time(0, spec.heat_pump_min_on_s);
+        heater
+            .core
+            .set_min_time(HEAT_PUMP.off, spec.heat_pump_min_off_s);
+        heater.modes = HEAT_PUMP;
+        heater.duty_cycle = vec![0.0, 0.0, 0.0, 1.0];
+        heater.duty_order = vec![0, HEAT_PUMP.lower, HEAT_PUMP.upper, HEAT_PUMP.off];
+        heater.deadband_k = spec.deadband_k.unwrap_or(DEFAULT_HEAT_PUMP_DEADBAND_K);
+        if spec.cop < 2.0 {
+            heater
+                .warnings
+                .push(format!("Low Nominal COP: {}", spec.cop));
+        }
+        let capacity_nominal_w = spec
+            .heat_pump_capacity_w
+            .unwrap_or(spec.heat_pump_power_w * spec.cop);
+        heater.heat_pump = Some(HeatPump {
+            hp_only_mode: spec.hp_only_mode,
+            er_only_mode: false,
+            cop_nominal: spec.cop,
+            cop: spec.cop,
+            capacity_nominal_w,
+            capacity_w: capacity_nominal_w,
+            parasitic_w: spec.parasitic_power_w,
+            fan_w: spec.fan_power_w,
+            shr_nominal: spec.sensible_heat_ratio,
+            lost_heat_fraction: 1.0 - spec.interaction_factor,
+            nodes,
+            latent_gain_w: 0.0,
+        });
+        Ok(heater)
     }
 
     pub fn name(&self) -> &str {
@@ -230,7 +427,7 @@ impl ElectricResistanceWaterHeater {
     }
 
     /// Whether the heater delivers the exact heat the tank needs each step
-    /// instead of switching its elements with a thermostat.
+    /// instead of switching with a thermostat.
     pub fn use_ideal_capacity(&self) -> bool {
         self.use_ideal_capacity
     }
@@ -241,9 +438,16 @@ impl ElectricResistanceWaterHeater {
     }
 
     /// "Water Heating Total Sensible Heat Gain (W)": what the heater and its
-    /// tank give off to their surroundings.
+    /// tank give off to their surroundings. Negative for a heat pump, which
+    /// takes its heat from them.
     pub fn sensible_gain_w(&self) -> f64 {
         self.sensible_gain_w
+    }
+
+    /// Latent heat a heat pump gives its surroundings, in W; negative when it
+    /// dries the air.
+    pub fn latent_gain_w(&self) -> f64 {
+        self.heat_pump.as_ref().map_or(0.0, |hp| hp.latent_gain_w)
     }
 
     /// "Water Heating Deadband Upper Limit (C)": the setpoint in force.
@@ -251,16 +455,27 @@ impl ElectricResistanceWaterHeater {
         self.setpoint_c
     }
 
-    /// The deadband in force, in K; the thermostat calls below the setpoint
-    /// less this.
+    /// The deadband in force, in K.
     pub fn deadband_k(&self) -> f64 {
         self.deadband_k
     }
 
-    /// The share of the step each of "Upper On", "Lower On" and "Off" takes
-    /// at ideal capacity.
-    pub fn duty_cycle(&self) -> [f64; 3] {
-        self.duty_cycle
+    /// The share of the step each mode takes at ideal capacity, in the order
+    /// of the heater's modes: "Upper On", "Lower On", "Off" for a resistance
+    /// heater and "Heat Pump On", "Lower On", "Upper On", "Off" for a heat
+    /// pump one.
+    pub fn duty_cycle(&self) -> &[f64] {
+        &self.duty_cycle
+    }
+
+    /// "Water Heating Heat Pump COP (-)" of the last update.
+    pub fn heat_pump_cop(&self) -> Option<f64> {
+        self.heat_pump.as_ref().map(|hp| hp.cop)
+    }
+
+    /// "Water Heating Heat Pump Max Capacity (W)" of the last update.
+    pub fn heat_pump_capacity_w(&self) -> Option<f64> {
+        self.heat_pump.as_ref().map(|hp| hp.capacity_w)
     }
 
     /// Seconds the heater has spent in its mode, counted as OCHRE counts them.
@@ -269,10 +484,14 @@ impl ElectricResistanceWaterHeater {
     }
 
     /// `WaterHeater.update_inputs`: read the schedule row of the next time
-    /// step and take the water drawn from the tank. `zone_temperature_c`
-    /// replaces the scheduled temperature around the tank, as the zone
-    /// temperature of a dwelling does.
-    pub fn update_inputs(&mut self, zone_temperature_c: Option<f64>) -> Result<(), DwellingError> {
+    /// step and take the water drawn from the tank. The two temperatures
+    /// replace the scheduled ones around the tank, as the zone of a dwelling
+    /// gives them; a resistance heater has no use for the wet bulb.
+    pub fn update_inputs(
+        &mut self,
+        zone_temperature_c: Option<f64>,
+        zone_wet_bulb_c: Option<f64>,
+    ) -> Result<(), DwellingError> {
         if self.next_row >= self.steps {
             return Err(DwellingError::State(format!(
                 "`{}` is past the last of its {} time steps",
@@ -282,14 +501,17 @@ impl ElectricResistanceWaterHeater {
         let row = self.next_row;
         self.next_row += 1;
         let columns = &self.schedule;
-        let zone = zone_temperature_c
+        let missing = |column: &str| {
+            DwellingError::Schedule(format!("no column `{column}` for `{}`", self.core.name))
+        };
+        self.zone_temperature_c = zone_temperature_c
             .or(at(columns.zone_temperature.as_ref(), row))
-            .ok_or_else(|| {
-                DwellingError::Schedule(format!(
-                    "no column `Zone Temperature (C)` for `{}`",
-                    self.core.name
-                ))
-            })?;
+            .ok_or_else(|| missing("Zone Temperature (C)"))?;
+        if self.heat_pump.is_some() {
+            self.wet_bulb_c = zone_wet_bulb_c
+                .or(at(columns.wet_bulb_temperature.as_ref(), row))
+                .ok_or_else(|| missing("Zone Wet Bulb Temperature (C)"))?;
+        }
         self.scheduled_setpoint = at(columns.setpoint.as_ref(), row);
         self.scheduled_deadband = at(columns.deadband.as_ref(), row);
         self.scheduled_max_power = at(columns.max_power.as_ref(), row);
@@ -298,7 +520,7 @@ impl ElectricResistanceWaterHeater {
             clothes_washer_l_per_min: at(columns.clothes_washer.as_ref(), row).unwrap_or(0.0),
             dishwasher_l_per_min: at(columns.dishwasher.as_ref(), row).unwrap_or(0.0),
             mains_temperature_c: columns.mains_temperature[row],
-            zone_temperature_c: zone,
+            zone_temperature_c: self.zone_temperature_c,
         });
         Ok(())
     }
@@ -318,7 +540,11 @@ impl ElectricResistanceWaterHeater {
         let heats = self.calculate_power_and_heat();
         self.tank.update_model(Some(&heats))?;
         // The tank's losses warm the room as the heater's own do.
-        self.sensible_gain_w += self.tank.heat_loss_w();
+        let kept = self
+            .heat_pump
+            .as_ref()
+            .map_or(1.0, |hp| 1.0 - hp.lost_heat_fraction);
+        self.sensible_gain_w += self.tank.heat_loss_w() * kept;
         self.core.run_zip(voltage);
         Ok(())
     }
@@ -342,7 +568,9 @@ impl ElectricResistanceWaterHeater {
     /// `WaterHeater.make_equivalent_battery_model`: the tank as a battery.
     /// Its energy is the heat in the water above 0 degrees C, taken at the
     /// temperature the lower thermostat reads; its bounds are the two ends of
-    /// the deadband; its baseline power is the heat lost and drawn.
+    /// the deadband; its baseline power is the heat lost and drawn. The
+    /// maximum power is that of a resistance element, for a heat pump water
+    /// heater too.
     pub fn equivalent_battery(&self) -> EquivalentBattery {
         let capacitance: f64 = self
             .tank
@@ -411,7 +639,7 @@ impl ElectricResistanceWaterHeater {
         }
         let load_fraction = control.load_fraction.unwrap_or(1.0);
         if load_fraction == 0.0 {
-            return Ok(Some(OFF));
+            return Ok(Some(self.modes.off));
         }
         if load_fraction != 1.0 {
             return Err(DwellingError::Model {
@@ -442,14 +670,21 @@ impl ElectricResistanceWaterHeater {
         }
     }
 
-    /// `WaterHeater.update_internal_control`. `None` leaves the mode as it is.
+    /// `WaterHeater.update_internal_control`, with the check of a heat pump's
+    /// surroundings that `HeatPumpWaterHeater` puts before it. `None` leaves
+    /// the mode as it is.
     fn update_internal_control(&mut self) -> Result<Option<usize>, DwellingError> {
+        let ambient = self.zone_temperature_c;
+        if let Some(hp) = &mut self.heat_pump {
+            hp.er_only_mode = ambient < HEAT_PUMP_AMBIENT_C.0 || ambient > HEAT_PUMP_AMBIENT_C.1;
+        }
         self.update_setpoint();
         if !self.use_ideal_capacity {
-            return Ok(self.run_thermostat_control());
+            return Ok(self.run_thermostat_control(false));
         }
         if self.tank.n_nodes() == 1 {
-            // The heat into the one node that brings it to the setpoint.
+            // The heat into the one node that brings it to the setpoint, as
+            // a share of an element's capacity, given to the first mode.
             let desired = self
                 .tank
                 .rc()
@@ -457,40 +692,129 @@ impl ElectricResistanceWaterHeater {
                 .max(0.0)
                 .min(self.capacity_rated_w);
             let duty = desired / self.capacity_rated_w;
-            self.duty_cycle = [duty, 0.0, 1.0 - duty];
+            self.duty_cycle.fill(0.0);
+            self.duty_cycle[0] = duty;
+            self.duty_cycle[self.modes.off] = 1.0 - duty;
+            self.duty_order = (0..self.duty_cycle.len()).collect();
         } else {
             self.solve_ideal_capacity()?;
         }
-        Ok(self.duty_cycle.iter().position(|duty| *duty > 0.0))
+        Ok(self
+            .duty_order
+            .iter()
+            .copied()
+            .find(|mode| self.duty_cycle[*mode] > 0.0))
     }
 
-    /// `ElectricResistanceWaterHeater.solve_ideal_capacity`: the share of the
-    /// step each element runs to bring the nodes at and above it to the
-    /// setpoint. The upper element comes first.
-    fn solve_ideal_capacity(&mut self) -> Result<(), DwellingError> {
-        // Run the tank with the heater off to see where it would end up.
-        self.tank.update_model(None)?;
-        let off = self.tank.next_temperatures();
+    /// Heat in W that brings the tank nodes down to `through` from
+    /// `temperatures` to `target` within one time step.
+    fn heat_to(&self, target: f64, temperatures: &[f64], through: usize) -> f64 {
         let capacitances = self.tank.rc().capacitances();
-        let heat_to_setpoint = |through: usize| -> f64 {
-            (0..=through)
-                .map(|i| (self.setpoint_c - off[i]) * capacitances[i])
-                .sum::<f64>()
-                / self.step_s
+        (0..=through)
+            .map(|i| (target - temperatures[i]) * capacitances[i])
+            .sum::<f64>()
+            / self.step_s
+    }
+
+    /// `solve_ideal_capacity` of the resistance and of the heat pump water
+    /// heater: the share of the step each heat source runs.
+    fn solve_ideal_capacity(&mut self) -> Result<(), DwellingError> {
+        let modes = self.modes;
+        let heat_pump_runs = self.heat_pump.as_ref().is_some_and(|hp| !hp.er_only_mode);
+        if !heat_pump_runs {
+            // Run the tank with the heater off to see where it would end up,
+            // then bring the nodes at and above each element to the setpoint.
+            // The upper element comes first.
+            self.tank.update_model(None)?;
+            let off = self.tank.next_temperatures().to_vec();
+            let h_upper = self.heat_to(self.setpoint_c, &off, self.upper);
+            let h_lower = self.heat_to(self.setpoint_c, &off, self.lower) - h_upper;
+            let d_upper = (h_upper / self.capacity_rated_w).clamp(0.0, 1.0);
+            let d_lower = (h_lower / self.capacity_rated_w)
+                .max(0.0)
+                .min(1.0 - d_upper);
+            self.duty_cycle.fill(0.0);
+            self.duty_cycle[modes.upper] = d_upper;
+            self.duty_cycle[modes.lower] = d_lower;
+            self.duty_cycle[modes.off] = 1.0 - d_upper - d_lower;
+            self.duty_order = vec![modes.upper, modes.lower, modes.off];
+            self.duty_order.extend(modes.heat_pump);
+            return Ok(());
+        }
+
+        let heat_pump_mode = modes.heat_pump.expect("a heat pump runs");
+        self.tank.update_model(None)?;
+        let off = self.tank.next_temperatures().to_vec();
+        // The same step with the heat pump on throughout, at the capacity of
+        // the step before.
+        let mut heats = vec![0.0; self.tank.n_nodes()];
+        self.add_heat_from_mode(heat_pump_mode, &mut heats, 1.0);
+        self.tank.update_model(Some(&heats))?;
+        let with_heat_pump = self.tank.next_temperatures().to_vec();
+        let mode_then = self.run_thermostat_control(true);
+
+        // Aim a quarter of the deadband below the setpoint, to keep the top
+        // of the tank from overheating.
+        let target = self.setpoint_c - self.deadband_k / 4.0;
+        let hp = self.heat_pump.as_ref().expect("a heat pump runs");
+        let (d_heat_pump, d_upper) = if !hp.hp_only_mode && mode_then == Some(modes.upper) {
+            let h_upper = self.heat_to(target, &with_heat_pump, self.upper);
+            let d_upper = (h_upper / self.capacity_rated_w).clamp(0.0, 1.0);
+            (1.0 - d_upper, d_upper)
+        } else {
+            let h_heat_pump = self.heat_to(target, &off, self.lower);
+            ((h_heat_pump / hp.capacity_w).clamp(0.0, 1.0), 0.0)
         };
-        let h_upper = heat_to_setpoint(self.upper);
-        let h_lower = heat_to_setpoint(self.lower) - h_upper;
-        let d_upper = (h_upper / self.capacity_rated_w).clamp(0.0, 1.0);
-        let d_lower = (h_lower / self.capacity_rated_w)
-            .max(0.0)
-            .min(1.0 - d_upper);
-        self.duty_cycle = [d_upper, d_lower, 1.0 - d_upper - d_lower];
+        self.duty_cycle[heat_pump_mode] = d_heat_pump;
+        self.duty_cycle[modes.upper] = d_upper;
+        self.duty_cycle[modes.lower] = 0.0;
+        self.duty_cycle[modes.off] = 1.0 - d_upper - d_heat_pump;
+        self.duty_order = vec![heat_pump_mode, modes.upper, modes.lower, modes.off];
         Ok(())
     }
 
-    /// `ElectricResistanceWaterHeater.run_thermostat_control`: deadband
-    /// control of both elements, the upper one first.
-    fn run_thermostat_control(&self) -> Option<usize> {
+    /// `run_thermostat_control` of the resistance and of the heat pump water
+    /// heater. `future` reads the temperatures the last tank update computed
+    /// instead of the present ones.
+    fn run_thermostat_control(&mut self, future: bool) -> Option<usize> {
+        let modes = self.modes;
+        if let Some(hp) = &self.heat_pump {
+            if hp.er_only_mode {
+                // The heat pump stops at once, without its minimum time.
+                if Some(self.core.mode) == modes.heat_pump {
+                    self.core.mode = modes.off;
+                }
+            } else {
+                let temperatures = if future {
+                    self.tank.next_temperatures()
+                } else {
+                    self.tank.temperatures()
+                };
+                let t_upper = temperatures[self.upper];
+                let t_lower = temperatures[self.lower];
+                let t_control = (3.0 / 4.0) * t_upper + (1.0 / 4.0) * t_lower;
+                let mode = self.core.mode;
+                let element_on = mode == modes.upper || mode == modes.lower;
+                if !hp.hp_only_mode {
+                    if t_upper < self.setpoint_c - 13.0
+                        || (mode == modes.upper && t_upper < self.setpoint_c)
+                    {
+                        return Some(modes.upper);
+                    } else if element_on && t_lower < self.setpoint_c - 15.0 {
+                        return Some(modes.lower);
+                    }
+                }
+                return if element_on || t_control < self.setpoint_c - self.deadband_k {
+                    modes.heat_pump
+                } else if t_control >= self.setpoint_c || t_upper >= self.setpoint_c + 1.0 {
+                    Some(modes.off)
+                } else {
+                    None
+                };
+            }
+        }
+
+        // Deadband control of both elements, the upper one first.
         let temperatures = self.tank.temperatures();
         let t_upper = temperatures[self.upper];
         let t_lower = if self.tank.n_nodes() <= 2 {
@@ -499,39 +823,69 @@ impl ElectricResistanceWaterHeater {
             (temperatures[self.lower] + temperatures[self.lower - 1]) / 2.0
         };
         let threshold = self.setpoint_c - self.deadband_k;
-        let upper_on = self.core.mode == UPPER_ON;
+        let upper_on = self.core.mode == modes.upper;
         if t_upper < threshold || (upper_on && t_upper < self.setpoint_c) {
-            return Some(UPPER_ON);
+            return Some(modes.upper);
         }
         if t_lower < threshold {
-            return Some(LOWER_ON);
+            return Some(modes.lower);
         }
         if upper_on && t_upper > self.setpoint_c {
-            return Some(OFF);
+            return Some(modes.off);
         }
         if t_lower > self.setpoint_c {
-            return Some(OFF);
+            return Some(modes.off);
         }
         None
     }
 
-    /// `WaterHeater.calculate_power_and_heat`: the heat into each tank node
-    /// in W, with the electric power it takes.
+    /// `add_heat_from_mode`: the heat a mode puts into each tank node when it
+    /// runs for the share `duty` of the step.
+    fn add_heat_from_mode(&self, mode: usize, heats: &mut [f64], duty: f64) {
+        if mode == self.modes.upper {
+            heats[self.upper] += self.capacity_rated_w * duty;
+        } else if mode == self.modes.lower {
+            heats[self.lower] += self.capacity_rated_w * duty;
+        } else if Some(mode) == self.modes.heat_pump {
+            let hp = self.heat_pump.as_ref().expect("a heat pump mode");
+            let capacity = hp.capacity_w * duty;
+            for (heat, share) in heats.iter_mut().zip(&hp.nodes) {
+                *heat += share * capacity;
+            }
+        }
+    }
+
+    /// `calculate_power_and_heat`: the heat into each tank node in W, with
+    /// the electric power it takes.
     fn calculate_power_and_heat(&mut self) -> Vec<f64> {
+        let modes = self.modes;
+        let wet_bulb = self.wet_bulb_c;
+        // The heat pump's capacity and efficiency follow the air around it
+        // and the water at its condenser.
+        let condenser = self
+            .heat_pump
+            .as_ref()
+            .map(|hp| dot(&hp.nodes, self.tank.temperatures()));
+        if let (Some(hp), Some(t)) = (&mut self.heat_pump, condenser) {
+            let terms = [1.0, wet_bulb, wet_bulb * wet_bulb, t, t * t, t * wet_bulb];
+            hp.capacity_w = hp.capacity_nominal_w * dot(&CAPACITY_COEFFICIENTS, &terms);
+            hp.cop = hp.cop_nominal * dot(&COP_COEFFICIENTS, &terms);
+        }
+
         let mut heats = vec![0.0; self.tank.n_nodes()];
-        if self.use_ideal_capacity && self.core.mode != OFF {
-            heats[self.upper] += self.capacity_rated_w * self.duty_cycle[UPPER_ON];
-            heats[self.lower] += self.capacity_rated_w * self.duty_cycle[LOWER_ON];
-        } else if self.core.mode == UPPER_ON {
-            heats[self.upper] += self.capacity_rated_w;
-        } else if self.core.mode == LOWER_ON {
-            heats[self.lower] += self.capacity_rated_w;
+        if self.use_ideal_capacity && self.core.mode != modes.off {
+            for mode in self.duty_order.clone() {
+                self.add_heat_from_mode(mode, &mut heats, self.duty_cycle[mode]);
+            }
+        } else {
+            self.add_heat_from_mode(self.core.mode, &mut heats, 1.0);
         }
         self.delivered_heat_w = heats.iter().sum();
         let mut power_kw = self.delivered_heat_w / self.efficiency / 1000.0;
+        let heat_pump_on = Some(self.core.mode) == modes.heat_pump;
         if let Some(max_power) = self
             .max_power_kw
-            .filter(|max| *max != 0.0 && power_kw > *max)
+            .filter(|max| *max != 0.0 && power_kw > *max && !heat_pump_on)
         {
             let ratio = max_power / power_kw;
             for heat in &mut heats {
@@ -542,15 +896,39 @@ impl ElectricResistanceWaterHeater {
         }
         self.core.electric_kw = power_kw;
         self.sensible_gain_w = power_kw * 1000.0 - self.delivered_heat_w;
+
+        if let (Some(hp), Some(heat_pump_mode)) = (&mut self.heat_pump, modes.heat_pump) {
+            // Power and gains of a heat pump water heater, in place of the above.
+            let (d_heat_pump, d_elements) = if self.use_ideal_capacity {
+                (
+                    self.duty_cycle[heat_pump_mode],
+                    self.duty_cycle[modes.upper] + self.duty_cycle[modes.lower],
+                )
+            } else {
+                let mode = self.core.mode;
+                (
+                    f64::from(u8::from(mode == heat_pump_mode)),
+                    f64::from(u8::from(mode == modes.upper || mode == modes.lower)),
+                )
+            };
+            let delivered_hp = hp.capacity_w * d_heat_pump;
+            let power_hp = delivered_hp / hp.cop;
+            let power_other = hp.fan_w * d_heat_pump + hp.parasitic_w * (1.0 - d_heat_pump);
+            let delivered_er = self.capacity_rated_w * d_elements;
+            let power_er = delivered_er / self.efficiency;
+            // Air that is not saturated gives up sensible and latent heat.
+            let shr = if self.zone_temperature_c - wet_bulb > 0.1 {
+                hp.shr_nominal
+            } else {
+                1.0
+            };
+            self.core.electric_kw = (power_hp + power_er + power_other) / 1000.0;
+            self.sensible_gain_w =
+                (power_hp - delivered_hp) * shr + power_other + (power_er - delivered_er);
+            self.sensible_gain_w *= 1.0 - hp.lost_heat_fraction;
+            hp.latent_gain_w =
+                (1.0 - hp.lost_heat_fraction) * (power_hp - delivered_hp) * (1.0 - shr);
+        }
         heats
     }
 }
-
-/// OCHRE's default water heater deadband in K. The tank model's default,
-/// which sets the initial temperature, is [`DEFAULT_DEADBAND_K`].
-pub const DEFAULT_WATER_HEATER_DEADBAND_K: f64 = 5.56;
-/// OCHRE's default maximum tank temperature: 140 degrees F in degrees C, to
-/// the digit OCHRE's unit conversion returns.
-pub const DEFAULT_MAX_TANK_TEMPERATURE_C: f64 = 60.00000000000006;
-/// OCHRE's default element capacity in W.
-pub const DEFAULT_CAPACITY_W: f64 = 4500.0;

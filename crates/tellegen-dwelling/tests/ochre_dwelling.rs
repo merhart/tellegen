@@ -257,7 +257,7 @@ fn a_dwelling_with_a_water_heater_matches_ochre() {
             height_m: property("Tank Height (m)"),
             ua_w_per_k: Some(property("UA (W/K)")),
             heat_transfer_coefficient_w_per_m2_k: None,
-            nodes: 2,
+            nodes: None,
             initial_temperature_c: None,
             mixed_delivery_temperature_c: None,
         },
@@ -313,7 +313,7 @@ fn a_dwelling_with_a_water_heater_matches_ochre() {
         // OCHRE writes the tank's average temperature before it advances the
         // tank, so the value it reports is the one at the start of the step.
         for device in dwelling.equipment() {
-            if let Device::ElectricResistanceWaterHeater(heater) = device {
+            if let Device::WaterHeater(heater) = device {
                 let at_start = heater.tank().average_temperature_c();
                 deviation.check(at_start, average[step], "average tank temperature", step);
             }
@@ -358,7 +358,7 @@ fn a_dwelling_with_a_water_heater_matches_ochre() {
         );
         for (device, row) in dwelling.equipment().iter().zip(&result.equipment) {
             match device {
-                Device::ElectricResistanceWaterHeater(heater) => {
+                Device::WaterHeater(heater) => {
                     deviation.check(row.electric_kw, heater_p[step], "heater power", step);
                     assert_eq!(row.mode, heater_mode[step], "heater mode at step {step}");
                     #[allow(clippy::cast_precision_loss)]
@@ -422,7 +422,7 @@ fn a_dwelling_with_a_battery_matches_ochre_through_outages() {
             height_m: property("Tank Height (m)"),
             ua_w_per_k: Some(property("UA (W/K)")),
             heat_transfer_coefficient_w_per_m2_k: None,
-            nodes: 2,
+            nodes: None,
             initial_temperature_c: None,
             mixed_delivery_temperature_c: None,
         },

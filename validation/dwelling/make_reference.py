@@ -41,6 +41,7 @@ from ochre.Equipment import (
     ElectricResistanceWaterHeater,
     ElectricVehicle,
     EventBasedLoad,
+    HeatPumpWaterHeater,
     LightingLoad,
     PV,
     ScheduledEV,
@@ -810,14 +811,28 @@ def water_heater_row(eq):
         "h_delivered": float(tank.h_delivered),
         "h_loss": float(tank.h_loss),
         "h_unmet_load": float(tank.h_unmet_load),
+        **(
+            {
+                "hp_cop": float(eq.hp_cop),
+                "hp_capacity": float(eq.hp_capacity),
+                "latent_gain": float(eq.latent_gain),
+                "er_only_mode": bool(eq.er_only_mode),
+            }
+            if isinstance(eq, HeatPumpWaterHeater)
+            else {}
+        ),
     }
 
 
 def water_heater_run(
     name, seed, step_s, steps, properties, tempered_max, hot_max, description,
-    scheduled=None, control_keys=None, dead_grid=None,
+    scheduled=None, control_keys=None, dead_grid=None, cls=None, surroundings=None,
 ):
-    """Step one OCHRE electric resistance water heater.
+    """Step one OCHRE electric resistance or heat pump water heater.
+
+    `cls` is the heater's class, a resistance heater when absent.
+    `surroundings` changes the schedule after it is drawn, to set the
+    temperatures around a heat pump.
 
     `scheduled` adds schedule columns for setpoint, deadband or maximum power;
     `control_keys` draws external control signals; `dead_grid` lists steps at
@@ -829,6 +844,8 @@ def water_heater_run(
     for column, (low, high) in (scheduled or {}).items():
         values = np.repeat(np.round(rng.uniform(low, high, steps // block + 1), 2), block)[:steps]
         schedule[column] = values.tolist()
+    if surroundings is not None:
+        surroundings(schedule)
     control = control_series(rng, steps, control_keys) if control_keys else None
     if control:
         for signal in control:
@@ -836,7 +853,8 @@ def water_heater_run(
                 # A water heater takes a load fraction of 0 or 1 only.
                 signal["Load Fraction"] = 0.0 if signal["Load Fraction"] < 0.3 else 1.0
     time_res = dt.timedelta(seconds=step_s)
-    eq = ElectricResistanceWaterHeater(
+    cls = cls or ElectricResistanceWaterHeater
+    eq = cls(
         start_time=START,
         time_res=time_res,
         duration=time_res * steps,
@@ -844,7 +862,7 @@ def water_heater_run(
         verbosity=9,
         save_results=False,
         save_ebm_results=True,
-        **ZIP[WATER_HEATER],
+        **ZIP[cls.name],
         **properties,
     )
     initial = eq.model.states.tolist()
@@ -1889,6 +1907,111 @@ def case_dwelling_harness_pv_battery():
     }
 
 
+def wet_bulb(depression, saturated=(), cold=()):
+    """Add a wet bulb temperature `depression` K under the zone temperature.
+
+    In the steps `saturated` the two are equal; in the steps `cold` the zone
+    is too cold for a heat pump water heater's heat pump.
+    """
+
+    def change(schedule):
+        zone = np.array(schedule["Zone Temperature (C)"])
+        for i in cold:
+            zone[i] = 4.0 + 0.01 * (i % 7)
+        wet = zone - depression - 0.5 * np.sin(np.arange(len(zone)) / 11.0)
+        for i in saturated:
+            wet[i] = zone[i]
+        schedule["Zone Temperature (C)"] = np.round(zone, 3).tolist()
+        schedule["Zone Wet Bulb Temperature (C)"] = np.round(wet, 3).tolist()
+
+    return change
+
+
+def case_heat_pump_water_heaters():
+    base = {
+        "Tank Volume (L)": 189.27,
+        "Tank Height (m)": 1.22,
+        "UA (W/K)": 2.1,
+        "Setpoint Temperature (C)": 51.67,
+        "HPWH COP (-)": 3.3,
+    }
+    hp = dict(cls=HeatPumpWaterHeater)
+    runs = [
+        water_heater_run(
+            "twelve_nodes_thermostat", 111, 60, 200, base, 12.0, 8.0,
+            "OCHRE's default heat pump water heater: twelve nodes, thermostat control.",
+            surroundings=wet_bulb(6.0, saturated=range(100, 130)), **hp,
+        ),
+        water_heater_run(
+            "two_nodes_thermostat", 112, 60, 300, {**base, "water_nodes": 2}, 14.0, 9.0,
+            "Two nodes, with draws large enough to bring on the elements.",
+            surroundings=wet_bulb(5.0), **hp,
+        ),
+        water_heater_run(
+            "twelve_nodes_ideal_10min", 113, 600, 100, base, 9.0, 6.0,
+            "Ideal capacity: shares of the step for the heat pump and the upper element.",
+            surroundings=wet_bulb(6.0), **hp,
+        ),
+        water_heater_run(
+            "heat_pump_only_ideal_5min", 114, 300, 120,
+            {**base, "hp_only_mode": True, "HPWH Capacity (W)": 1400.0, "HPWH Interaction Factor (-)": 0.5},
+            9.0, 6.0,
+            "The elements never run; capacity and interaction factor given.",
+            surroundings=wet_bulb(7.0, saturated=range(50, 60)), **hp,
+        ),
+        water_heater_run(
+            "one_node_ideal_15min", 115, 900, 120, {**base, "water_nodes": 1}, 4.0, 2.5,
+            "One node at ideal capacity.",
+            surroundings=wet_bulb(6.0), **hp,
+        ),
+        water_heater_run(
+            "cold_surroundings_thermostat", 116, 60, 220,
+            {**base, "HPWH Minimum On Time (min)": 5, "HPWH Minimum Off Time (min)": 2},
+            12.0, 8.0,
+            "Surroundings too cold for the heat pump: the elements take over; minimum times.",
+            surroundings=wet_bulb(3.0, cold=range(60, 160)), **hp,
+        ),
+        water_heater_run(
+            "cold_surroundings_ideal", 117, 300, 120, base, 9.0, 6.0,
+            "The same at ideal capacity.",
+            surroundings=wet_bulb(3.0, cold=range(40, 80)), **hp,
+        ),
+        water_heater_run(
+            "external_control", 118, 60, 200,
+            {**base, "HPWH COP (-)": 1.8, "HPWH Power (W)": 700.0, "HPWH SHR (-)": 0.8},
+            12.0, 8.0,
+            "A low nominal COP, with external setpoint, deadband, maximum power and load fraction.",
+            control_keys={
+                "Setpoint": (46.0, 57.0),
+                "Deadband": (3.0, 9.0),
+                "Max Power": (2.0, 6.0),
+                "Load Fraction": (0.0, 1.0),
+            },
+            surroundings=wet_bulb(6.0), **hp,
+        ),
+        water_heater_run(
+            "dead_grid", 119, 60, 180, base, 12.0, 8.0,
+            "A voltage of zero switches the heater off.",
+            dead_grid=set(range(40, 75)) | set(range(140, 143)) | {170},
+            surroundings=wet_bulb(6.0), **hp,
+        ),
+        water_heater_run(
+            "ideal_dead_grid", 120, 300, 90, base, 9.0, 6.0,
+            "A voltage of zero at ideal capacity.",
+            dead_grid=set(range(30, 42)) | {70},
+            surroundings=wet_bulb(6.0), **hp,
+        ),
+    ]
+    return {
+        "meta": meta(
+            "heat_pump_water_heaters",
+            "public",
+            "Heat pump water heaters; each run names how it was driven.",
+        ),
+        "runs": runs,
+    }
+
+
 def case_zip_table():
     return {
         "meta": meta(
@@ -1904,6 +2027,7 @@ CASES = [
     case_rc_models,
     case_water_tanks,
     case_water_heaters,
+    case_heat_pump_water_heaters,
     case_batteries,
     case_electric_vehicles,
     case_pv,

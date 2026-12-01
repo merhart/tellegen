@@ -1,4 +1,4 @@
-//! Electric resistance water heaters compared with OCHRE at every time step:
+//! Electric resistance and heat pump water heaters compared with OCHRE at every time step:
 //! power, mode, setpoint and deadband in force, duty cycles, heat delivered
 //! and given off, and the tank behind them.
 
@@ -7,8 +7,8 @@ mod common;
 use common::{control, numbers, parse, strings, Deviation};
 use serde_json::Value;
 use tellegen_dwelling::{
-    ElectricResistanceWaterHeater, ElectricResistanceWaterHeaterSpec, ModelOptions, ScheduleTable,
-    TimeGrid, WaterTankSpec,
+    ElectricResistanceWaterHeaterSpec, HeatPumpWaterHeaterSpec, ModelOptions, ScheduleTable,
+    TimeGrid, WaterHeater, WaterTankSpec,
 };
 
 /// Agreement required of temperatures, duty cycles and electric power.
@@ -30,7 +30,7 @@ fn spec(run: &Value) -> ElectricResistanceWaterHeaterSpec {
         height_m: number("Tank Height (m)").expect("height"),
         ua_w_per_k: number("UA (W/K)"),
         heat_transfer_coefficient_w_per_m2_k: number("Heat Transfer Coefficient (W/m^2/K)"),
-        nodes: whole("water_nodes").map_or(2, |n| usize::try_from(n).expect("usize")),
+        nodes: whole("water_nodes").map(|n| usize::try_from(n).expect("usize")),
         initial_temperature_c: number("Initial Temperature (C)"),
         mixed_delivery_temperature_c: number("Mixed Delivery Temperature (C)"),
     };
@@ -58,9 +58,66 @@ fn spec(run: &Value) -> ElectricResistanceWaterHeaterSpec {
     spec
 }
 
+/// The heat pump water heater a reference run built: the resistance heater's
+/// properties, plus OCHRE's "HPWH" ones.
+fn heat_pump_spec(run: &Value) -> HeatPumpWaterHeaterSpec {
+    let base = spec(run);
+    let properties = &run["properties"];
+    let number = |key: &str| properties.get(key).and_then(Value::as_f64);
+    let minutes = |key: &str| properties.get(key).and_then(Value::as_u64).map(|m| m * 60);
+    let mut spec = HeatPumpWaterHeaterSpec::new(
+        base.tank,
+        base.setpoint_c,
+        number("HPWH COP (-)").expect("a COP"),
+    );
+    spec.deadband_k = base.deadband_k;
+    spec.capacity_w = base.capacity_w;
+    spec.efficiency = base.efficiency;
+    spec.max_tank_temperature_c = base.max_tank_temperature_c;
+    spec.max_setpoint_ramp_rate_c_per_min = base.max_setpoint_ramp_rate_c_per_min;
+    spec.max_power_kw = base.max_power_kw;
+    spec.use_ideal_capacity = base.use_ideal_capacity;
+    spec.min_on_s = base.min_on_s;
+    spec.min_off_s = base.min_off_s;
+    spec.heat_pump_capacity_w = number("HPWH Capacity (W)");
+    if let Some(power) = number("HPWH Power (W)") {
+        spec.heat_pump_power_w = power;
+    }
+    if let Some(shr) = number("HPWH SHR (-)") {
+        spec.sensible_heat_ratio = shr;
+    }
+    if let Some(factor) = number("HPWH Interaction Factor (-)") {
+        spec.interaction_factor = factor;
+    }
+    if let Some(seconds) = minutes("HPWH Minimum On Time (min)") {
+        spec.heat_pump_min_on_s = seconds;
+    }
+    if let Some(seconds) = minutes("HPWH Minimum Off Time (min)") {
+        spec.heat_pump_min_off_s = seconds;
+    }
+    spec.hp_only_mode = properties
+        .get("hp_only_mode")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    spec
+}
+
 #[test]
 fn water_heaters_match_ochre_at_every_step() {
-    let reference = parse(include_str!("data/ochre/water_heaters.json"));
+    compare(&parse(include_str!("data/ochre/water_heaters.json")));
+}
+
+/// Heat pump water heaters: the same comparison, with the heat pump's
+/// capacity, coefficient of performance and latent gain, in warm and cold
+/// surroundings, with and without the elements.
+#[test]
+fn heat_pump_water_heaters_match_ochre_at_every_step() {
+    compare(&parse(include_str!(
+        "data/ochre/heat_pump_water_heaters.json"
+    )));
+}
+
+fn compare(reference: &Value) {
     for run in reference["runs"].as_array().expect("runs") {
         let name = run["name"].as_str().expect("name");
         let out = &run["outputs"];
@@ -88,13 +145,29 @@ fn water_heaters_match_ochre_at_every_step() {
         for (key, values) in run["schedule"].as_object().expect("schedule") {
             schedule.insert(key.clone(), numbers(values));
         }
-        let mut heater = ElectricResistanceWaterHeater::new(
-            &spec(run),
-            &time,
-            &schedule,
-            &ModelOptions::default(),
-        )
+        let options = ModelOptions::default();
+        let nominal_cop = run["properties"]
+            .get("HPWH COP (-)")
+            .and_then(Value::as_f64);
+        let mut heater = match nominal_cop {
+            Some(_) => WaterHeater::new_heat_pump(&heat_pump_spec(run), &time, &schedule, &options),
+            None => WaterHeater::new(&spec(run), &time, &schedule, &options),
+        }
         .expect("the heater builds");
+        // OCHRE warns of a low nominal COP while it builds the heater.
+        let built_with = heater.take_warnings().len();
+        assert_eq!(
+            built_with,
+            usize::from(nominal_cop.is_some_and(|cop| cop < 2.0)),
+            "{name}"
+        );
+        let heat_pump = nominal_cop.map(|_| {
+            (
+                column("hp_cop"),
+                column("hp_capacity"),
+                column("latent_gain"),
+            )
+        });
         assert_eq!(
             heater.use_ideal_capacity(),
             run["use_ideal_capacity"].as_bool().expect("ideal"),
@@ -124,10 +197,31 @@ fn water_heaters_match_ochre_at_every_step() {
             } else {
                 1.0
             };
-            heater.update_inputs(None).expect("a schedule row");
+            heater.update_inputs(None, None).expect("a schedule row");
             heater
                 .update_model(voltage, signal.as_ref())
                 .expect("the model runs");
+            if let Some((cop, capacity, latent)) = &heat_pump {
+                state.check(
+                    heater.heat_pump_cop().expect("a heat pump"),
+                    cop[step],
+                    "COP",
+                    step,
+                );
+                heat.check(
+                    heater.heat_pump_capacity_w().expect("a heat pump"),
+                    capacity[step],
+                    "heat pump capacity",
+                    step,
+                );
+                heat.check_scaled(
+                    heater.latent_gain_w(),
+                    latent[step],
+                    HEAT_TERMS_W,
+                    "latent gain",
+                    step,
+                );
+            }
             // OCHRE writes the equivalent battery model before the tank advances.
             common::check_storage(
                 &mut state,

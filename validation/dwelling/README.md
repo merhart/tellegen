@@ -108,8 +108,9 @@ within 1e-10 and heat flows within 1e-8 at every step. The largest differences
 seen are 2e-12 and 2e-9. The heat injected into each node is decided by
 `make_reference.py` from OCHRE's own temperatures and replayed as recorded.
 
-The water heaters are compared in `tests/ochre_water_heater.rs` and, inside a
-dwelling, in `tests/ochre_dwelling.rs`. Modes, the time in each mode and the
+The water heaters, resistance and heat pump, are compared in
+`tests/ochre_water_heater.rs` and, inside a dwelling, in
+`tests/ochre_dwelling.rs`. Modes, the time in each mode and the
 number of warnings must be equal; temperatures, duty cycles and power must
 agree within 1e-10 and heat flows within 1e-8. The largest differences seen
 are 7e-12 and 3e-11.

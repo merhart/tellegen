@@ -26,14 +26,14 @@ Translated so far:
 | `Dwelling.update`: totals, end-use sums, control signals, dead grid | `Dwelling::step` |
 | `StateSpaceModel`, `RCModel`, `OneNodeRCModel` | `model::StateSpaceModel`, `model::RcModel` |
 | `StratifiedWaterModel`, `OneNodeWaterModel`, `TwoNodeWaterModel` | `model::StratifiedWaterModel` |
-| `WaterHeater`, `ElectricResistanceWaterHeater` | `ElectricResistanceWaterHeater` |
+| `WaterHeater`, `ElectricResistanceWaterHeater`, `HeatPumpWaterHeater` | `WaterHeater` |
 | `Generator`, `Battery` | `Battery` |
 | `EventBasedLoad`, `ElectricVehicle` with a given `event_schedule` | `ElectricVehicle` |
 | `PV` with a given power schedule | `Pv` |
 | `EventBasedLoad` with runs from the schedule | `EventLoad` |
 
 OCHRE samples a vehicle's parking events from charging data; here the caller
-gives them, and that sampling is not translated. Heat pump and gas water heaters, gas
+gives them, and that sampling is not translated. Gas and tankless water heaters, gas
 generators, the building envelope and HVAC are not translated yet. Neither is
 duty cycle control of a water heater from outside.
 
@@ -82,6 +82,28 @@ thermostat. From five minutes on it runs at ideal capacity, as OCHRE does: it
 delivers the heat the tank needs in the step, as a share of the step for each
 element. `use_ideal_capacity` overrides the choice; thermostat control is
 refused at steps of fifteen minutes and more.
+
+A heat pump water heater adds a nominal coefficient of performance:
+
+```json
+{
+  "kind": "heat_pump_water_heater",
+  "tank": { "volume_l": 189.27, "height_m": 1.22, "ua_w_per_k": 2.1 },
+  "setpoint_c": 51.67,
+  "cop": 3.3
+}
+```
+
+Its tank has twelve nodes by default; one or two are the alternatives. The
+heat pump's capacity and efficiency follow the wet bulb temperature around it
+and the water temperature at its condenser, so it also reads the schedule
+column `Zone Wet Bulb Temperature (C)`, or takes
+`indoor_wet_bulb_temperature_c` with a step. The two resistance elements help
+when the top of the tank falls far below the setpoint, and run alone when the
+surroundings are below 7.2 or above 43.3 degrees C; `hp_only_mode` keeps them
+off. The heat pump runs for at least ten minutes once started. It takes its
+heat from the room, so its sensible gain is negative, and it draws 1 W on
+standby. It accepts the control signals of a resistance water heater.
 
 A battery needs no field at all; every one has the default of OCHRE's battery
 parameter file (10 kWh, 5 kW, state of charge between 0.15 and 0.95):
@@ -328,7 +350,11 @@ and twelve nodes, scheduled and external setpoints, minimum on and off times
 and a dead grid. Modes, the time in each mode and the number of warnings are
 equal; temperatures, duty cycles and power agree within 1e-10 (7e-12 seen).
 A dwelling with a water heater and two scheduled loads is compared the same
-way, the heater's reaction to a dead grid included.
+way, the heater's reaction to a dead grid included. Ten heat pump water
+heater runs add the heat pump's capacity, coefficient of performance and
+latent gain: one, two and twelve nodes, thermostat and ideal capacity, the
+elements shut out, surroundings too cold for the heat pump, external control
+and a dead grid, within the same bounds (3e-12 and 8e-11 seen).
 
 Nine battery runs cover scheduled power and state of charge, self-consumption
 with fixed and scheduled limits, both efficiency types, self-discharge, the

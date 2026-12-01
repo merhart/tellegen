@@ -167,3 +167,36 @@ fn pv_offsets_the_load_and_the_inverter_clips_it() {
         .collect();
     assert_eq!(power, [1000.0, -2000.0, -4000.0]);
 }
+
+#[test]
+fn a_heat_pump_water_heater_takes_less_power_than_its_elements() {
+    let spec = DwellingSpec::from_json(
+        r#"{
+            "time": { "step_s": 60, "steps": 30 },
+            "equipment": [{
+                "kind": "heat_pump_water_heater",
+                "tank": { "volume_l": 189.27, "height_m": 1.22, "ua_w_per_k": 2.1,
+                          "initial_temperature_c": 40.0 },
+                "setpoint_c": 51.67,
+                "cop": 3.3
+            }]
+        }"#,
+    )
+    .expect("a description");
+    let mut table = ScheduleTable::new();
+    table.insert("Mains Temperature (C)", vec![10.0; 30]);
+    table.insert("Zone Temperature (C)", vec![20.0; 30]);
+    table.insert("Zone Wet Bulb Temperature (C)", vec![14.0; 30]);
+    let mut dwelling = Dwelling::new(&spec, &table).expect("a dwelling");
+    let last = (0..30)
+        .map(|_| dwelling.step(&StepInputs::default()).expect("a step"))
+        .last()
+        .expect("a step");
+    // 11.7 K under the setpoint calls the heat pump, not the 4.5 kW elements.
+    assert_eq!(last.equipment[0].mode, "Heat Pump On");
+    assert!(
+        last.power_w() > 300.0 && last.power_w() < 800.0,
+        "{} W",
+        last.power_w()
+    );
+}

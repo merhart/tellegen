@@ -140,7 +140,7 @@ software is MIT licensed.
 ## Dwelling Load Models and Reference Data
 
 The dwelling load models (`crates/tellegen-dwelling`) translate the equipment
-base, the scheduled loads, the water tank and water heater, the battery, the
+base, the scheduled loads, the water tank and water heaters, the battery, the
 electric vehicle, the PV inverter, the event-based appliances, the
 state-space and RC models, the dwelling update and the ZIP parameter table of
 [OCHRE](https://github.com/NREL/OCHRE) 0.9.2 into Rust. OCHRE is BSD 3-Clause

@@ -222,10 +222,10 @@ pub(crate) struct Core {
     off: usize,
     pub mode: usize,
     pub time_in_mode_s: u64,
-    /// OCHRE's "<end use> Minimum On Time", for every mode but "Off".
-    min_on_s: u64,
-    /// OCHRE's "<end use> Minimum Off Time".
-    min_off_s: u64,
+    /// The least time to stay in each mode, in seconds: OCHRE's
+    /// "<end use> Minimum Off Time" for "Off" and "<end use> Minimum On Time"
+    /// for the others, unless a device sets its own.
+    min_time_s: Vec<u64>,
     pub mode_cycles: Vec<u32>,
     pub electric_kw: f64,
     pub reactive_kvar: f64,
@@ -258,8 +258,9 @@ impl Core {
             off,
             mode: off,
             time_in_mode_s: 0,
-            min_on_s,
-            min_off_s,
+            min_time_s: (0..modes.len())
+                .map(|mode| if mode == off { min_off_s } else { min_on_s })
+                .collect(),
             mode_cycles: vec![0; modes.len()],
             electric_kw: 0.0,
             reactive_kvar: 0.0,
@@ -267,6 +268,11 @@ impl Core {
             zip,
             zip_assignment,
         }
+    }
+
+    /// Give one mode its own minimum time, in seconds.
+    pub fn set_min_time(&mut self, mode: usize, seconds: u64) {
+        self.min_time_s[mode] = seconds;
     }
 
     pub fn mode_name(&self) -> &'static str {
@@ -279,12 +285,7 @@ impl Core {
     /// mode as it is.
     pub fn set_mode(&mut self, requested: Option<usize>, voltage: f64) {
         let mut mode = requested;
-        let min_time = if self.mode == self.off {
-            self.min_off_s
-        } else {
-            self.min_on_s
-        };
-        if mode.is_some() && self.time_in_mode_s < min_time {
+        if mode.is_some() && self.time_in_mode_s < self.min_time_s[self.mode] {
             mode = Some(self.mode);
         }
         if voltage == 0.0 {

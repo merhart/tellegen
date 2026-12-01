@@ -125,10 +125,6 @@ fn default_water_heater_name() -> String {
     "Electric Resistance Water Heater".to_owned()
 }
 
-fn default_tank_nodes() -> usize {
-    2
-}
-
 fn default_efficiency() -> f64 {
     1.0
 }
@@ -156,10 +152,11 @@ pub struct WaterTankSpec {
     /// "Heat Transfer Coefficient (W/m^2/K)"; it takes precedence over the UA.
     #[serde(default)]
     pub heat_transfer_coefficient_w_per_m2_k: Option<f64>,
-    /// OCHRE's `water_nodes`: 1, 2 (a third of the volume above two thirds,
-    /// the default) or more equal nodes; 12 is OCHRE's stratified tank.
-    #[serde(default = "default_tank_nodes")]
-    pub nodes: usize,
+    /// OCHRE's `water_nodes`: 1, 2 (a third of the volume above two thirds)
+    /// or more equal nodes. When absent, 2 for a resistance water heater and
+    /// 12 for a heat pump one, as in OCHRE.
+    #[serde(default)]
+    pub nodes: Option<usize>,
     /// "Initial Temperature (C)"; a tenth of the deadband below the setpoint
     /// when absent.
     #[serde(default)]
@@ -564,6 +561,143 @@ impl EventLoadSpec {
     }
 }
 
+fn default_heat_pump_water_heater_name() -> String {
+    "Heat Pump Water Heater".to_owned()
+}
+
+fn default_heat_pump_power_w() -> f64 {
+    500.0
+}
+
+fn default_parasitic_power_w() -> f64 {
+    1.0
+}
+
+fn default_fan_power_w() -> f64 {
+    35.0
+}
+
+fn default_sensible_heat_ratio() -> f64 {
+    0.88
+}
+
+fn default_interaction_factor() -> f64 {
+    0.75
+}
+
+fn default_heat_pump_min_on_s() -> u64 {
+    600
+}
+
+/// A heat pump water heater: a tank heated by a heat pump, with two
+/// resistance elements as backup. Beside the schedule columns of a resistance
+/// water heater it reads `Zone Wet Bulb Temperature (C)`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct HeatPumpWaterHeaterSpec {
+    /// The equipment name, which selects the ZIP table row.
+    #[serde(default = "default_heat_pump_water_heater_name")]
+    pub name: String,
+    pub tank: WaterTankSpec,
+    /// "Setpoint Temperature (C)".
+    pub setpoint_c: f64,
+    /// "Deadband Temperature (C)"; 8.17 K when absent.
+    #[serde(default)]
+    pub deadband_k: Option<f64>,
+    /// "HPWH COP (-)": the nominal coefficient of performance.
+    pub cop: f64,
+    /// "HPWH Capacity (W)": nominal heat output; `heat_pump_power_w` times
+    /// the COP when absent.
+    #[serde(default)]
+    pub heat_pump_capacity_w: Option<f64>,
+    /// "HPWH Power (W)": nominal electric power of the heat pump.
+    #[serde(default = "default_heat_pump_power_w")]
+    pub heat_pump_power_w: f64,
+    /// "HPWH Parasitics (W)": standby power while the heat pump is off.
+    #[serde(default = "default_parasitic_power_w")]
+    pub parasitic_power_w: f64,
+    /// "HPWH Fan Power (W)".
+    #[serde(default = "default_fan_power_w")]
+    pub fan_power_w: f64,
+    /// "HPWH SHR (-)": the sensible share of the heat taken from the air.
+    #[serde(default = "default_sensible_heat_ratio")]
+    pub sensible_heat_ratio: f64,
+    /// "HPWH Interaction Factor (-)": the share of the heater's heat exchange
+    /// that reaches the zone. OCHRE's default for a heater indoors.
+    #[serde(default = "default_interaction_factor")]
+    pub interaction_factor: f64,
+    /// Never use the resistance elements.
+    #[serde(default)]
+    pub hp_only_mode: bool,
+    /// "Capacity (W)" of each resistance element.
+    #[serde(default = "default_capacity_w")]
+    pub capacity_w: f64,
+    /// "Efficiency (-)" of the resistance elements.
+    #[serde(default = "default_efficiency")]
+    pub efficiency: f64,
+    /// "Max Tank Temperature (C)"; 140 degrees F when absent.
+    #[serde(default = "default_max_tank_temperature_c")]
+    pub max_tank_temperature_c: f64,
+    /// "Max Setpoint Ramp Rate (C/min)".
+    #[serde(default)]
+    pub max_setpoint_ramp_rate_c_per_min: Option<f64>,
+    /// "Max Power (kW)".
+    #[serde(default)]
+    pub max_power_kw: Option<f64>,
+    /// Deliver the exact heat the tank needs each step instead of switching
+    /// with a thermostat; OCHRE's default at five minutes and more.
+    #[serde(default)]
+    pub use_ideal_capacity: Option<bool>,
+    #[serde(default)]
+    pub zip: ZipChoice,
+    /// OCHRE's "Water Heating Minimum On Time" of the elements, in seconds.
+    #[serde(default)]
+    pub min_on_s: u64,
+    /// OCHRE's "Water Heating Minimum Off Time", in seconds. OCHRE replaces
+    /// it by `heat_pump_min_off_s`; it is kept for the description's symmetry.
+    #[serde(default)]
+    pub min_off_s: u64,
+    /// "HPWH Minimum On Time (min)" of the heat pump, in seconds; ten minutes
+    /// when absent.
+    #[serde(default = "default_heat_pump_min_on_s")]
+    pub heat_pump_min_on_s: u64,
+    /// "HPWH Minimum Off Time (min)", in seconds.
+    #[serde(default)]
+    pub heat_pump_min_off_s: u64,
+}
+
+impl HeatPumpWaterHeaterSpec {
+    /// A heater with OCHRE's defaults around `tank`, a setpoint and a COP.
+    pub fn new(tank: WaterTankSpec, setpoint_c: f64, cop: f64) -> Self {
+        Self {
+            name: default_heat_pump_water_heater_name(),
+            tank,
+            setpoint_c,
+            deadband_k: None,
+            cop,
+            heat_pump_capacity_w: None,
+            heat_pump_power_w: default_heat_pump_power_w(),
+            parasitic_power_w: default_parasitic_power_w(),
+            fan_power_w: default_fan_power_w(),
+            sensible_heat_ratio: default_sensible_heat_ratio(),
+            interaction_factor: default_interaction_factor(),
+            hp_only_mode: false,
+            capacity_w: default_capacity_w(),
+            efficiency: default_efficiency(),
+            max_tank_temperature_c: default_max_tank_temperature_c(),
+            max_setpoint_ramp_rate_c_per_min: None,
+            max_power_kw: None,
+            use_ideal_capacity: None,
+            zip: ZipChoice::Table,
+            min_on_s: 0,
+            min_off_s: 0,
+            heat_pump_min_on_s: default_heat_pump_min_on_s(),
+            heat_pump_min_off_s: 0,
+        }
+    }
+}
+
 /// One device of a dwelling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -571,6 +705,7 @@ impl EventLoadSpec {
 pub enum EquipmentSpec {
     Scheduled(ScheduledLoadSpec),
     ElectricResistanceWaterHeater(ElectricResistanceWaterHeaterSpec),
+    HeatPumpWaterHeater(HeatPumpWaterHeaterSpec),
     Battery(BatterySpec),
     ElectricVehicle(ElectricVehicleSpec),
     Pv(PvSpec),
@@ -582,6 +717,7 @@ impl EquipmentSpec {
         match self {
             EquipmentSpec::Scheduled(spec) => &spec.name,
             EquipmentSpec::ElectricResistanceWaterHeater(spec) => &spec.name,
+            EquipmentSpec::HeatPumpWaterHeater(spec) => &spec.name,
             EquipmentSpec::Battery(spec) => &spec.name,
             EquipmentSpec::ElectricVehicle(spec) => &spec.name,
             EquipmentSpec::Pv(spec) => &spec.name,
